@@ -150,8 +150,8 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | `equals` | string | output equals the value, ignoring surrounding whitespace |
 | `contains` / `icontains` | string | output contains the value (`icontains` ignores case) |
 | `not_contains` | string | output does not contain the value |
-| `regex` | RE2 pattern | output matches the pattern |
-| `not_regex` | RE2 pattern | output does not match the pattern (a failure quotes the text that matched) |
+| `regex` | RE2 pattern | output matches the pattern anywhere, even with an empty match: `^\s*$` passes on an empty answer |
+| `not_regex` | RE2 pattern | output does not match the pattern anywhere: `^$` fails on an empty answer (a failure quotes the text that matched, or gives its offset if it is empty) |
 | `max_length` | int | output has at most this many characters |
 | `max_latency_ms` | int | the model answered within this many milliseconds |
 

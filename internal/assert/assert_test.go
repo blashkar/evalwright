@@ -38,6 +38,14 @@ func TestAssertions(t *testing.T) {
 		{"regex", `^\d{3}$`, Output{Text: "1234"}, false},
 		{"not_regex", `(?i)in transit|shipped`, Output{Text: "Please email us."}, true},
 		{"not_regex", `(?i)in transit|shipped`, Output{Text: "It is In Transit."}, false},
+		// Patterns that match the empty string: an empty match is still a match.
+		{"not_regex", `^$`, Output{Text: ""}, false},
+		{"not_regex", `^$`, Output{Text: "Hello"}, true},
+		{"regex", `^\s*$`, Output{Text: ""}, true},
+		{"regex", `^\s*$`, Output{Text: " \n"}, true},
+		{"regex", `^\s*$`, Output{Text: "Hello"}, false},
+		{"regex", `a*`, Output{Text: "bbb"}, true},
+		{"not_regex", `a*`, Output{Text: "bbb"}, false},
 		{"max_length", 5, Output{Text: "héllo"}, true}, // 5 runes, 6 bytes
 		{"max_length", 4, Output{Text: "héllo"}, false},
 		{"max_latency_ms", 100, Output{Latency: 50 * time.Millisecond}, true},
@@ -90,5 +98,16 @@ func TestNotRegexDetailQuotesMatch(t *testing.T) {
 	got := a.Check(context.Background(), Output{Text: "Your order has shipped."})
 	if got.Pass || !strings.Contains(got.Detail, `at "shipped"`) {
 		t.Errorf("detail = %q, want it to quote the matching text", got.Detail)
+	}
+}
+
+func TestNotRegexDetailEmptyMatch(t *testing.T) {
+	a, err := Build("not_regex", decodeFrom(`a*`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := a.Check(context.Background(), Output{Text: "bbb"})
+	if got.Pass || !strings.Contains(got.Detail, "empty string at offset 0") {
+		t.Errorf("detail = %q, want it to say the match is empty and where", got.Detail)
 	}
 }
