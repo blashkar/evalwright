@@ -105,12 +105,17 @@ func (a regex) Name() string {
 }
 
 func (a regex) Check(_ context.Context, out Output) Result {
-	match := a.re.FindString(out.Text)
+	// FindStringIndex, not FindString: a pattern like ^$ matches the empty
+	// string, and FindString can't tell that match from no match.
+	loc := a.re.FindStringIndex(out.Text)
 	switch {
-	case a.negate && match != "":
+	case a.negate && loc != nil:
+		if loc[0] == loc[1] {
+			return fail("output matches /%s/ with an empty string at offset %d", a.re, loc[0])
+		}
 		// Quote what matched; with alternations it's not obvious which part did.
-		return fail("output matches /%s/ at %q", a.re, match)
-	case !a.negate && match == "":
+		return fail("output matches /%s/ at %q", a.re, out.Text[loc[0]:loc[1]])
+	case !a.negate && loc == nil:
 		return fail("output does not match /%s/", a.re)
 	}
 	return pass()
