@@ -89,7 +89,7 @@ func writeBaseline(w io.Writer, cmp *baseline.Comparison) error {
 		return nil
 	}
 	if cmp.Missing {
-		_, err := fmt.Fprintf(w, "\nThe baseline has no results for suite %s, so every case is new.\n", cmp.Suite)
+		_, err := fmt.Fprintf(w, "\nThe baseline has no results for suite %s, so it is judged as if there were no baseline.\n", cmp.Suite)
 		return err
 	}
 
