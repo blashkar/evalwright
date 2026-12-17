@@ -58,6 +58,13 @@ func sortedKeys(r run) []string {
 	return keys
 }
 
+// renamed returns a copy of rep for a suite with another name.
+func renamed(rep *runner.Report, name string) *runner.Report {
+	c := *rep
+	c.Suite = name
+	return &c
+}
+
 func baselineOf(t *testing.T, rep *runner.Report) *File {
 	t.Helper()
 	f, err := FromReports([]*runner.Report{rep})
@@ -370,6 +377,22 @@ func TestFailures(t *testing.T) {
 		{
 			name: "known failure with baseline", rep: mixed,
 			cmp: Compare(baselineOf(t, mixed), mixed),
+		},
+		{
+			// A baseline saved for another suite excuses no failures.
+			name: "suite missing from baseline", rep: renamed(mixed, "other"),
+			cmp:  Compare(baselineOf(t, mixed), renamed(mixed, "other")),
+			want: []string{"the baseline has no results for suite other, so every case must pass: 2 of 10 results failed"},
+		},
+		{
+			name: "suite missing from baseline, all pass", rep: renamed(passing, "other"),
+			cmp: Compare(baselineOf(t, mixed), renamed(passing, "other")),
+		},
+		{
+			name: "suite missing from baseline, min pass rate missed", rep: renamed(mixed, "other"),
+			suite: suite.Suite{MinPassRate: pct(0.9)},
+			cmp:   Compare(baselineOf(t, mixed), renamed(mixed, "other")),
+			want:  []string{"m passed 80% of samples, below min_pass_rate 90%"},
 		},
 		{
 			name: "regression", rep: report(map[string]run{"m": {"a": 0, "b": 5}}, "m"),

@@ -280,6 +280,27 @@ cases:
 	}
 }
 
+// A baseline without results for the suite, here because the suite was
+// renamed, can't excuse failures: every case must pass, as without one.
+func TestRunBaselineMissingSuite(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "base.json")
+	suiteSrc := "name: %s\nmodels: [mock:echo]\nprompt: hello\ncases: [{assert: [{contains: %s}]}]\n"
+	if _, _, err := execute(t, "run", writeSuite(t, fmt.Sprintf(suiteSrc, "before", "hello")), "-q", "--save-baseline", base); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	stdout, _, err := execute(t, "run", writeSuite(t, fmt.Sprintf(suiteSrc, "after", "goodbye")), "-q", "--baseline", base)
+	if !errors.Is(err, errSuiteFailed) ||
+		!strings.Contains(stdout, "the baseline has no results for suite after, so every case must pass: 1 of 1 results failed") {
+		t.Errorf("failing run: err = %v, want errSuiteFailed\n%s", err, stdout)
+	}
+
+	stdout, _, err = execute(t, "run", writeSuite(t, fmt.Sprintf(suiteSrc, "after", "hello")), "-q", "--baseline", base)
+	if err != nil || !strings.Contains(stdout, "The baseline has no results for suite after") {
+		t.Errorf("passing run: err = %v\n%s", err, stdout)
+	}
+}
+
 func TestRunBaselineErrors(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "base.json")

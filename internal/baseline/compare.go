@@ -329,7 +329,9 @@ func tally(c Case) stats.Tally {
 // only if it got worse: a case regressed, a model's overall pass rate
 // dropped significantly, or it broke the suite's min_pass_rate or
 // max_latency_increase. Failures already in the baseline, new models and
-// new cases never fail it.
+// new cases never fail it. If the baseline has no results for the suite,
+// the suite is judged as if there were no baseline, so renaming a suite
+// can't switch the gate off.
 func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
 	var out []string
 	if rep.Interrupted {
@@ -345,14 +347,18 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
 		}
 	}
 
-	if cmp == nil {
+	if cmp == nil || cmp.Missing {
 		if s.MinPassRate == nil {
 			var failed, total int
 			for _, m := range summary {
 				failed, total = failed+m.Total-m.Passed, total+m.Total
 			}
 			if failed > 0 {
-				out = append(out, fmt.Sprintf("%d of %d results failed", failed, total))
+				msg := fmt.Sprintf("%d of %d results failed", failed, total)
+				if cmp != nil {
+					msg = fmt.Sprintf("the baseline has no results for suite %s, so every case must pass: %s", cmp.Suite, msg)
+				}
+				out = append(out, msg)
 			}
 		}
 		return out
