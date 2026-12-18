@@ -122,7 +122,7 @@ func writeBaseline(w io.Writer, cmp *baseline.Comparison) error {
 			fmt.Fprintf(w, "    model build changed: %s, was %s\n", short(m.Digest), short(m.BaseDigest))
 		}
 		if m.ServedModelChanged() {
-			fmt.Fprintf(w, "    served model changed: %s, was %s\n", strings.Join(m.ServedModels, ", "), strings.Join(m.BaseServedModels, ", "))
+			fmt.Fprintf(w, "    served model changed: %s, was %s\n", baseline.ShortList(m.ServedModels), baseline.ShortList(m.BaseServedModels))
 		}
 		for _, c := range m.Runtime {
 			fmt.Fprintf(w, "    %s changed: %s, was %s\n", c.What, c.Now, c.Base)
@@ -361,7 +361,7 @@ func writeMixed(w io.Writer, models []runner.ModelInfo) {
 	for _, m := range models {
 		if len(m.ServedModels) > 1 {
 			fmt.Fprintf(w, "\n%s: mixed: the server said %d different models answered (%s), so these results mix them.\n",
-				m.Model, len(m.ServedModels), strings.Join(m.ServedModels, ", "))
+				m.Model, len(m.ServedModels), baseline.ShortList(m.ServedModels))
 		}
 	}
 }

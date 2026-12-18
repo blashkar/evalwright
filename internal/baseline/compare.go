@@ -122,7 +122,11 @@ func runtimeChanges(now, base Model) []RuntimeChange {
 		return strconv.Itoa(n)
 	}
 	add("engine", now.Engine, base.Engine)
-	add("backend", strings.Join(now.Backends, ", "), strings.Join(base.Backends, ", "))
+	// Compared in full, shown in short: a server can rotate its backend
+	// fingerprint between requests, so a run can see many.
+	if len(now.Backends) > 0 && len(base.Backends) > 0 && !slices.Equal(now.Backends, base.Backends) {
+		out = append(out, RuntimeChange{What: "backend", Now: ShortList(now.Backends), Base: ShortList(base.Backends)})
+	}
 	add("processor", now.Processor, base.Processor)
 	add("context length", num(now.ContextLength), num(base.ContextLength))
 	add("parallel", num(now.Parallel), num(base.Parallel))
@@ -133,6 +137,17 @@ func runtimeChanges(now, base Model) []RuntimeChange {
 // build since the baseline.
 func (m ModelResult) BuildChanged() bool {
 	return m.Digest != "" && m.BaseDigest != "" && m.Digest != m.BaseDigest
+}
+
+// maxListed is how many values ShortList shows.
+const maxListed = 3
+
+// ShortList joins values for display, showing at most maxListed of them.
+func ShortList(values []string) string {
+	if len(values) <= maxListed {
+		return strings.Join(values, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(values[:maxListed], ", "), len(values)-maxListed)
 }
 
 // ServedModelChanged reports whether the server said a different model

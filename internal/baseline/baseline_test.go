@@ -556,3 +556,18 @@ func TestCompareBaselineFromBefore(t *testing.T) {
 		}
 	}
 }
+
+func TestShortList(t *testing.T) {
+	for _, tt := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"a", "b", "c"}, "a, b, c"},
+		{[]string{"a", "b", "c", "d", "e"}, "a, b, c, +2 more"},
+	} {
+		if got := ShortList(tt.in); got != tt.want {
+			t.Errorf("ShortList(%v) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
