@@ -599,6 +599,32 @@ func TestRunRecordsMetricsAndLoadTime(t *testing.T) {
 	}
 }
 
+// Fingerprints hash the suite as written, before a provider translates any
+// option, so a suite's fingerprints, and the baselines saved with them, stay
+// the same when a provider changes how it sends options. The values are
+// pinned: a change here would make every saved baseline report "options"
+// as changed.
+func TestFingerprintsArePinned(t *testing.T) {
+	src := `
+name: fp
+models: [mock:echo]
+options: {temperature: 0.7, top_k: 20, num_ctx: 4096, num_predict: 256, seed: 7}
+system: Be brief.
+prompt: "Capital of {{.country}}?"
+cases:
+  - {name: france, vars: {country: France}, assert: [{contains: Paris}, {max_length: 100}]}
+`
+	r := Runner{Providers: provider.Registry{"mock": &provider.Mock{}}}
+	rep, err := r.Run(context.Background(), mustParse(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Fingerprint{System: "213c22ed7234eb11", Prompt: "221acfeb028204b9", Options: "5fcaf2a99c579a0e", Checks: "511cfaf3af366080"}
+	if got := rep.Cases[0].Fingerprint; got != want {
+		t.Errorf("fingerprint = %+v, want %+v", got, want)
+	}
+}
+
 func TestRunRecordsFingerprints(t *testing.T) {
 	src := `
 name: fp
