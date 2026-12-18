@@ -177,7 +177,7 @@ So a seed reproduces an answer only when the model build, the engine and the run
 | Served model | OpenAI-compatible servers: the model ID each answer reports | `org/Model-7B-Instruct` |
 | Backend | OpenAI-compatible servers: the `system_fingerprint` each answer reports, if the server sends one | `b4000-1a2b3c4` |
 
-The served model and backend are what the server says, so they are kept apart from the model build and the engine, which evalwright looks up itself. If one model's answers name more than one served model, as an endpoint that routes requests between models can, the report flags the run as mixed: its results combine those models.
+The served model and backend are what the server says, so they are kept apart from the model build and the engine, which evalwright looks up itself. For a server that names a model by its file path, evalwright keeps only the file name, so a baseline doesn't record local paths; serving the model under an alias (llama.cpp's `--alias`, vLLM's `--served-model-name`) gives a stable ID. If one model's answers name more than one served model, as an endpoint that routes requests between models can, the report flags the run as mixed: its results combine those models.
 
 It can't see everything: a different GPU of the same kind, the server's own settings (`OLLAMA_NUM_PARALLEL`, flash attention, KV-cache type) or other programs using the server at the same time. The baseline gate doesn't depend on any of this being complete, because it checks whether answers repeated rather than assuming they did; see [Catching regressions with a baseline](#catching-regressions-with-a-baseline).
 
