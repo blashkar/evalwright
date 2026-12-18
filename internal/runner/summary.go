@@ -13,6 +13,9 @@ type ModelSummary struct {
 	Total  int
 	// Errors counts requests that got no answer (timeouts, connection errors).
 	Errors int
+	// Truncated counts answers cut off at the token limit. Many of them
+	// usually mean num_predict is too low for the task.
+	Truncated int
 
 	// The timings below cover only requests that got an answer: counting a
 	// failed request's zero latency would make an unreliable model look fast.
@@ -82,6 +85,9 @@ func (r *Report) Summary() []ModelSummary {
 		out[i].Total++
 		if res.Pass {
 			out[i].Passed++
+		}
+		if res.Truncated {
+			out[i].Truncated++
 		}
 		if res.Error != "" {
 			out[i].Errors++

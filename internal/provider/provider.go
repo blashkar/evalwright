@@ -24,6 +24,9 @@ type Request struct {
 type Response struct {
 	Text    string
 	Latency time.Duration
+	// Truncated is set if the model stopped because it reached its token
+	// limit rather than finishing, so Text is cut off.
+	Truncated bool
 	// Metrics are the provider's measurements of the request. Fields a
 	// provider can't measure are left at zero.
 	Metrics Metrics

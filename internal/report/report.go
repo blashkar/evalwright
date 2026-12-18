@@ -245,10 +245,21 @@ func writeCases(w io.Writer, rep *runner.Report, summary []runner.ModelSummary) 
 func writeQuality(w io.Writer, summary []runner.ModelSummary) error {
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "MODEL\tPASSED\tPASS RATE\t95% INTERVAL\tERRORS")
+	// The column appears only when an answer was cut off, so a token limit
+	// set too low stands out instead of hiding among the failures.
+	truncated := slices.ContainsFunc(summary, func(m runner.ModelSummary) bool { return m.Truncated > 0 })
+	fmt.Fprint(tw, "MODEL\tPASSED\tPASS RATE\t95% INTERVAL\tERRORS")
+	if truncated {
+		fmt.Fprint(tw, "\tTRUNCATED")
+	}
+	fmt.Fprintln(tw)
 	for _, m := range summary {
-		fmt.Fprintf(tw, "%s\t%d/%d\t%.0f%%\t%s\t%d\n",
+		fmt.Fprintf(tw, "%s\t%d/%d\t%.0f%%\t%s\t%d",
 			m.Model, m.Passed, m.Total, m.PassRate()*100, percentRange(m.Interval()), m.Errors)
+		if truncated {
+			fmt.Fprintf(tw, "\t%d", m.Truncated)
+		}
+		fmt.Fprintln(tw)
 	}
 	return tw.Flush()
 }
@@ -434,6 +445,9 @@ func writeFailures(w io.Writer, rep *runner.Report) {
 			if !c.Pass {
 				fmt.Fprintf(w, "      %s: %s\n", c.Assertion, c.Detail)
 			}
+		}
+		if r.Truncated {
+			fmt.Fprintln(w, "      answer was cut off at the token limit (num_predict or the context length)")
 		}
 		fmt.Fprintf(w, "      output: %q\n", excerpt(r.Output))
 	}

@@ -23,6 +23,8 @@ type fakeOllama struct {
 	installed map[string]bool
 	chats     []map[string]any
 	loads     []map[string]any // bodies of load requests
+	// doneReason is the final chat chunk's done_reason; "stop" if empty.
+	doneReason string
 }
 
 func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +78,11 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.chats = append(f.chats, body)
 		fmt.Fprintln(w, `{"message":{"role":"assistant","content":"Par"},"done":false}`)
 		fmt.Fprintln(w, `{"message":{"role":"assistant","content":"is"},"done":false}`)
-		fmt.Fprintln(w, `{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":12,"prompt_eval_duration":3000000,"eval_count":2,"eval_duration":40000000}`)
+		reason := f.doneReason
+		if reason == "" {
+			reason = "stop"
+		}
+		fmt.Fprintf(w, `{"message":{"role":"assistant","content":""},"done":true,"done_reason":%q,"prompt_eval_count":12,"prompt_eval_duration":3000000,"eval_count":2,"eval_duration":40000000}`+"\n", reason)
 	default:
 		http.NotFound(w, r)
 	}
@@ -132,6 +138,9 @@ func TestOllamaGenerate(t *testing.T) {
 	if resp.Text != "Paris" {
 		t.Errorf("Text = %q, want streamed chunks joined into Paris", resp.Text)
 	}
+	if resp.Truncated {
+		t.Error(`Truncated = true for done_reason "stop"`)
+	}
 	m := resp.Metrics
 	if m.PromptTokens != 12 || m.PromptDuration != 3*time.Millisecond || m.OutputTokens != 2 || m.GenerationDuration != 40*time.Millisecond {
 		t.Errorf("Metrics = %+v, want the counts and durations from the final chunk", m)
@@ -150,6 +159,18 @@ func TestOllamaGenerate(t *testing.T) {
 	}
 	if got["options"].(map[string]any)["temperature"] != 0.0 {
 		t.Errorf("options sent = %v", got["options"])
+	}
+}
+
+func TestOllamaGenerateTruncated(t *testing.T) {
+	fake, client := newFakeOllama(t, "m")
+	fake.doneReason = "length"
+	resp, err := (&Ollama{Client: client}).Generate(context.Background(), Request{Model: "m", Prompt: "Write an essay."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Truncated || resp.Text != "Paris" {
+		t.Errorf("response = %+v, want the cut-off text, marked truncated", resp)
 	}
 }
 

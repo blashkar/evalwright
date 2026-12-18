@@ -28,6 +28,10 @@ type Result struct {
 	Sample  int           `json:"sample"`
 	Output  string        `json:"output"`
 	Latency time.Duration `json:"latency_ns"`
+	// Truncated is set if the model hit its token limit, so Output is cut
+	// off. A check that fails on such an answer may be failing on what's
+	// missing rather than on what the model said.
+	Truncated bool `json:"truncated,omitempty"`
 	// Seed is the seed this sample was generated with, if the suite sets one,
 	// so a surprising answer can be reproduced exactly.
 	Seed *int64 `json:"seed,omitempty"`
@@ -389,6 +393,7 @@ func (r *Runner) runOne(ctx context.Context, t target, s *suite.Suite, j job) Re
 	}
 	res.Output = resp.Text
 	res.Latency = resp.Latency
+	res.Truncated = resp.Truncated
 	res.Metrics = resp.Metrics
 
 	out := assert.Output{Text: resp.Text, Latency: resp.Latency}

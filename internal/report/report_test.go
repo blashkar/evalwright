@@ -58,10 +58,57 @@ func TestTable(t *testing.T) {
 	if strings.Contains(got, "Passed, by case") {
 		t.Errorf("one model and one sample per case needs no per-case table:\n%s", got)
 	}
+	if strings.Contains(got, "TRUNCATED") || strings.Contains(got, "cut off") {
+		t.Errorf("no answer was truncated, so the report shouldn't mention it:\n%s", got)
+	}
 	// A request that got no answer has no latency, not a latency of 0s.
 	for line := range strings.Lines(got) {
 		if f := strings.Fields(line); len(f) == 5 && f[0] == "down" && f[4] != "-" {
 			t.Errorf("error row latency = %q, want -", f[4])
+		}
+	}
+}
+
+func TestTableTruncated(t *testing.T) {
+	rep := sampleReport()
+	rep.Results[1].Truncated = true
+	var buf bytes.Buffer
+	if err := Table(&buf, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`equals "Paris": output "Lyon" does not equal "Paris"
+      answer was cut off at the token limit (num_predict or the context length)`,
+		"ERRORS  TRUNCATED",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table output missing %q\n--- output ---\n%s", want, got)
+		}
+	}
+	for line := range strings.Lines(got) {
+		if f := strings.Fields(line); len(f) == 6 && f[0] == "mock:a" && f[5] != "1" {
+			t.Errorf("quality row = %q, want 1 truncated answer", line)
+		}
+	}
+}
+
+// The JSON has a truncated field only for answers that were cut off.
+func TestJSONTruncated(t *testing.T) {
+	rep := sampleReport()
+	rep.Results[1].Truncated = true
+	var buf bytes.Buffer
+	if err := JSON(&buf, []*runner.Report{rep}); err != nil {
+		t.Fatal(err)
+	}
+	var back []struct{ Results []map[string]any }
+	if err := json.Unmarshal(buf.Bytes(), &back); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range back[0].Results {
+		got, ok := r["truncated"]
+		if want := i == 1; ok != want || (ok && got != true) {
+			t.Errorf("result %d: truncated = %v (present %v), want present only if true", i, got, ok)
 		}
 	}
 }

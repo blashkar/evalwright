@@ -39,6 +39,7 @@ func (o *Ollama) Generate(ctx context.Context, req Request) (Response, error) {
 	start := time.Now()
 	var text strings.Builder
 	var m Metrics
+	truncated := false
 	err := o.Client.Chat(ctx, ollama.ChatRequest{Model: req.Model, Messages: msgs, Options: req.Options},
 		func(r ollama.ChatResponse) error {
 			// A thinking model's first tokens are its reasoning, which also
@@ -50,13 +51,16 @@ func (o *Ollama) Generate(ctx context.Context, req Request) (Response, error) {
 			if r.Done {
 				m.PromptTokens, m.PromptDuration = r.PromptEvalCount, r.PromptEvalDuration
 				m.OutputTokens, m.GenerationDuration = r.EvalCount, r.EvalDuration
+				// "length" means generation hit num_predict or the context
+				// length; the answer is cut off, not finished.
+				truncated = r.DoneReason == "length"
 			}
 			return nil
 		})
 	if err != nil {
 		return Response{}, err
 	}
-	return Response{Text: text.String(), Latency: time.Since(start), Metrics: m}, nil
+	return Response{Text: text.String(), Latency: time.Since(start), Truncated: truncated, Metrics: m}, nil
 }
 
 // Prepare implements Preparer. It checks that model is installed and, if
