@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
 	"github.com/blashkar/evalwright/internal/suite"
@@ -299,6 +301,142 @@ func TestRunBaselineMissingSuite(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "The baseline has no results for suite after") {
 		t.Errorf("passing run: err = %v\n%s", err, stdout)
 	}
+}
+
+const testKey = "sk-test-0123456789abcdef"
+
+// fakeOpenAI starts an OpenAI-compatible server whose model repeats the
+// prompt, like the mock provider, and points evalwright at it. A prompt
+// containing "fail" gets an error that repeats the request's Authorization
+// header. It returns the number of chat requests the server received.
+func fakeOpenAI(t *testing.T, key string) *int {
+	t.Helper()
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		prompt := body.Messages[len(body.Messages)-1].Content
+		if strings.Contains(prompt, "fail") {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, `{"error":{"message":"upstream failed for %s"}}`, r.Header.Get("Authorization"))
+			return
+		}
+		content, _ := json.Marshal(prompt)
+		fmt.Fprintf(w, "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\n", content)
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	t.Setenv("EVALWRIGHT_OPENAI_API_KEY", key)
+	return &requests
+}
+
+func TestRunOpenAI(t *testing.T) {
+	fakeOpenAI(t, "")
+	path := writeSuite(t, "name: x\nmodels: [openai:org/model:7b]\noptions: {temperature: 0.7, max_tokens: 64}\nprompt: \"Paris is the capital.\"\ncases: [{assert: [{contains: Paris}]}]\n")
+	stdout, _, err := execute(t, "run", path, "-q")
+	if err != nil || !strings.Contains(stdout, "PASS  x") {
+		t.Errorf("err = %v\n%s", err, stdout)
+	}
+}
+
+func TestRunOpenAIChecksBeforeContactingServer(t *testing.T) {
+	requests := fakeOpenAI(t, "")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\noptions: {top_k: 20}\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	_, _, err := execute(t, "run", path, "-q")
+	if err == nil || errors.Is(err, errSuiteFailed) || !strings.Contains(err.Error(), "options.top_k") || *requests != 0 {
+		t.Errorf("err = %v after %d requests, want an error naming top_k before any request", err, *requests)
+	}
+
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "")
+	path = writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	if _, _, err := execute(t, "run", path, "-q"); err == nil || !strings.Contains(err.Error(), "set EVALWRIGHT_OPENAI_BASE_URL") {
+		t.Errorf("unconfigured: err = %v", err)
+	}
+}
+
+// A server that never answers the check before the run fails the run once
+// --timeout passes, instead of hanging it.
+func TestRunOpenAITimeoutBeforeRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// Read the body so the server notices when the client gives up.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := execute(t, "run", path, "-q", "--timeout", "200ms")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, errSuiteFailed) || !strings.Contains(err.Error(), "timed out after 200ms") {
+			t.Errorf("err = %v, want a timeout before any case", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run hung")
+	}
+}
+
+// The API key appears nowhere evalwright writes, even when the server
+// repeats it in an error: not the report, progress, warnings, -o results
+// or the baseline.
+func TestRunOpenAINeverShowsKey(t *testing.T) {
+	fakeOpenAI(t, testKey)
+	dir := t.TempDir()
+	results, base := filepath.Join(dir, "results.json"), filepath.Join(dir, "base.json")
+	path := writeSuite(t, `name: x
+models: [openai:m]
+prompt: "{{.q}}"
+cases:
+  - {name: ok, vars: {q: Paris}, assert: [{contains: Paris}]}
+  - {name: broken, vars: {q: please fail}, assert: [{contains: Paris}]}
+`)
+	stdout, stderr, err := execute(t, "run", path, "-o", results, "--save-baseline", base)
+	if !errors.Is(err, errSuiteFailed) || !strings.Contains(stdout, "[redacted]") {
+		t.Fatalf("err = %v, want a failed run whose error shows the redacted key\n%s", err, stdout)
+	}
+	for name, text := range map[string]string{"stdout": stdout, "stderr": stderr, "results": readFile(t, results), "baseline": readFile(t, base)} {
+		if strings.Contains(text, testKey) {
+			t.Errorf("%s contains the API key:\n%s", name, text)
+		}
+	}
+}
+
+// models lists the endpoint's models even when Ollama can't be reached.
+func TestModelsListsOpenAI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"object":"list","data":[{"id":"tiny-model"},{"id":"org/model:7b"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("OLLAMA_HOST", down.URL)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+
+	stdout, stderr, err := execute(t, "models")
+	if err != nil || !strings.Contains(stdout, "openai:org/model:7b\nopenai:tiny-model\n") || !strings.Contains(stderr, "warning: listing Ollama's models") {
+		t.Errorf("err = %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestRunBaselineErrors(t *testing.T) {

@@ -93,7 +93,7 @@ func ollamaOptions(options map[string]any) map[string]any {
 // Prepare implements Preparer. It checks that model is installed and, if
 // AutoPull is set, downloads it when it isn't. It returns the model's
 // digest, size and quantization, and the server's version.
-func (o *Ollama) Prepare(ctx context.Context, model string) (ModelInfo, error) {
+func (o *Ollama) Prepare(ctx context.Context, model string, _ map[string]any) (ModelInfo, error) {
 	show, err := o.Client.Show(ctx, model)
 	if err != nil {
 		switch {

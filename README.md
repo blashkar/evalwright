@@ -114,21 +114,41 @@ More in [`examples/`](examples). `evalwright models` lists your installed models
 | Provider | Example | Notes |
 |---|---|---|
 | `ollama` | `ollama:llama3.2:3b` | Talks to `$OLLAMA_HOST` (default `http://127.0.0.1:11434`). Responses are streamed, so Ctrl-C stops generation immediately. |
+| `openai` | `openai:tiny-model` | Talks to an OpenAI-compatible server at `$EVALWRIGHT_OPENAI_BASE_URL`. See [OpenAI-compatible servers](#openai-compatible-servers). |
 | `mock` | `mock:echo` | Returns the prompt unchanged. For trying evalwright offline and for tests. |
 
 Before running anything, evalwright checks that every model is installed. `--pull` downloads missing ones instead of failing. Each model is then loaded once, with the suite's options, before its cases run, so load time isn't counted as the first case's latency. (Some options, like `num_ctx`, change how a model is loaded; warming up without them would make Ollama load the model again on the first case.)
+
+#### OpenAI-compatible servers
+
+The `openai` provider talks to a server that implements the OpenAI-compatible chat completions API. It is tested against responses recorded from Ollama's `/v1` endpoint and the llama.cpp server.
+
+| Variable | |
+|---|---|
+| `EVALWRIGHT_OPENAI_BASE_URL` | The server's base URL, including its API prefix: `http://127.0.0.1:8080/v1` for the llama.cpp server on its default port, `http://127.0.0.1:11434/v1` for Ollama. Required for `openai:` models. |
+| `EVALWRIGHT_OPENAI_API_KEY` | Optional. Sent as a bearer token; local servers usually need none. |
+
+evalwright doesn't read `OPENAI_BASE_URL` or `OPENAI_API_KEY`: other tools often set them, and reading them would send eval prompts, and a key, to whatever they point at. The key never appears in the report, the `-o` results or a baseline, and is masked in errors the server sends back. A URL with credentials in it is rejected, and if a key would be sent over plain `http://` to another machine, evalwright warns.
+
+Models are named as the server lists them, for example `openai:tiny-model` or `openai:org/Model-7B-Instruct`; `evalwright models` lists them when `EVALWRIGHT_OPENAI_BASE_URL` is set. `--pull` doesn't apply: the server decides which models it serves.
+
+Before any case runs, evalwright sends each model a one-token request with the suite's options, so a wrong URL, key or model name, or an option the server rejects, fails the run at once (exit 2) with the server's message. The same request is sent again just before a model's cases, so on a server that loads models on demand the first case's latency doesn't include loading the model. The LOAD column can show near 0 for such servers, since the check before the run may already have loaded it. The check is limited by `--timeout`, like every request.
+
+What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. Nor do they report the model's build, the engine's version or where the model runs, so evalwright can't tell when those change; a baseline still checks whether answers repeat.
 
 ### Options
 
 `options` are passed to every model. A few have a shared name that every provider understands, and that evalwright translates where a provider names it differently:
 
-| Shared name | Sent to Ollama as |
-|---|---|
-| `temperature`, `top_p`, `seed` | the same names |
-| `max_tokens`, the longest answer in tokens (or `max_completion_tokens`, the same limit) | `num_predict` |
-| `stop`, a string or a list of strings | a list of strings |
+| Shared name | Sent to Ollama as | Sent to an OpenAI-compatible server as |
+|---|---|---|
+| `temperature`, `top_p`, `seed` | the same names | the same names |
+| `max_tokens`, the longest answer in tokens (or `max_completion_tokens`, the same limit) | `num_predict` | the name the suite uses |
+| `stop`, a string or a list of strings | a list of strings | as written |
 
 Any other option is sent to Ollama as written, so Ollama's own names, like `num_predict`, `num_ctx` and `top_k`, work as before. Setting the token limit under more than one name, for example `max_tokens` and `num_predict`, is an error. So is a `stop` that isn't a string or a list of strings.
+
+An OpenAI-compatible server is sent only the shared settings. Any other option is an error, reported before any request is sent (exit 2), so a suite never quietly measures something other than what it says. There, `max_tokens` must be a whole number of at least 1: Ollama's `num_predict: -1`, no limit, has no equivalent. Options apply to the whole suite, so a suite that lists both `ollama:` and `openai:` models can use only the shared settings.
 
 Before this, evalwright passed `max_tokens` and `max_completion_tokens` to Ollama as written, and Ollama ignores them. A suite that set one of them now gets that limit, so its answers can change. Its fingerprints don't change, since they hash the options as written. Compared with a baseline saved before, it shows the changed cases as "answers only".
 
@@ -480,7 +500,7 @@ CI runs the unit tests and lint, builds and smoke-tests the image, and runs an e
 - [x] Suites, templating, mock provider, deterministic assertions, table and JSON output
 - [x] Ollama provider (streaming chat, model check, pull, warm-up), `models` command
 - [x] Concurrent runner with per-model limits, per-request timeouts, Ctrl-C handling
-- [ ] OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM)
+- [x] OpenAI-compatible servers (`openai:` provider), tested against Ollama's `/v1` and the llama.cpp server
 - [ ] On-disk response cache, retries
 - [x] Speed metrics (latency percentiles, time to first token, tokens/sec, answer length, load time) and pass-rate confidence intervals
 - [x] Paired model comparison with clustered intervals, per-case exact tests and multiple-comparison correction; `--models`; model digests in results

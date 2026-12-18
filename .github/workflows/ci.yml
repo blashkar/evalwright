@@ -47,5 +47,17 @@ jobs:
           code=$?
           echo "evalwright exited with $code"
           [ "$code" -le 1 ]
+      - name: Run the same suite through Ollama's OpenAI-compatible /v1
+        run: |
+          # The step above pulled the model. No key: Ollama's /v1 needs none.
+          set +e
+          docker compose run --rm -e EVALWRIGHT_OPENAI_BASE_URL=http://ollama:11434/v1 \
+            evalwright run examples/quickstart.yaml -m openai:smollm2:135m | tee report.txt
+          code=${PIPESTATUS[0]}
+          echo "evalwright exited with $code"
+          [ "$code" -le 1 ] || exit 1
+          # Failed checks are expected from a tiny model, but a request that
+          # got no answer (reported as "error:") means the provider is broken.
+          ! grep -E '^ +error: ' report.txt
       - if: always()
         run: docker compose logs ollama | tail -50

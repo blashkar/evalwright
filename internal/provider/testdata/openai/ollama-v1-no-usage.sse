@@ -1,0 +1,32 @@
+: Recorded from Ollama 0.40.22's /v1/chat/completions (llama3.2:3b), without stream_options: no usage block.
+
+: Scrubbed: id, created and timings removed; usage kept to its token counts.
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"The"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" three"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" primary"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" colors"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" are"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" red"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":","},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" blue"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":","},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" and"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" yellow"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

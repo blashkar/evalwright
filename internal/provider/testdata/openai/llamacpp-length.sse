@@ -1,0 +1,26 @@
+: Recorded from the llama.cpp server (ghcr.io/ggml-org/llama.cpp:server, build b13449) with a 0.6B GGUF model
+
+: served under the alias tiny-model, with max_tokens 8: cut off at the limit.
+
+: Scrubbed: id, created and timings removed; usage kept to its token counts.
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"Okay"}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":","}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" the"}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" user"}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" wants"}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" me"}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[{"finish_reason":"length","index":0,"delta":{}}]}
+
+data: {"object":"chat.completion.chunk","model":"tiny-model","system_fingerprint":"b13449-0e66caddc","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":8,"total_tokens":28}}
+
+data: [DONE]
+

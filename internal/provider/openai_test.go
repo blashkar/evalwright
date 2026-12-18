@@ -1,0 +1,376 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/blashkar/evalwright/internal/openai"
+)
+
+const testKey = "sk-test-0123456789abcdef"
+
+// fakeServer is an OpenAI-compatible server that answers chat requests
+// with a fixed response and records their bodies.
+type fakeServer struct {
+	mu       sync.Mutex
+	requests []map[string]any
+	status   int    // if not 0, every request fails with this status
+	stream   []byte // the response stream otherwise
+}
+
+func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	f.mu.Lock()
+	f.requests = append(f.requests, body)
+	status, stream := f.status, f.stream
+	f.mu.Unlock()
+	if status != 0 {
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"error":{"message":"rejected with %d","type":"invalid_request_error"}}`, status)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = w.Write(stream)
+}
+
+func (f *fakeServer) request(i int) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[i]
+}
+
+// newOpenAI returns a provider for a fake server that answers with stream.
+func newOpenAI(t *testing.T, key string, stream []byte) (*fakeServer, *OpenAI) {
+	t.Helper()
+	f := &fakeServer{stream: stream}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c, err := openai.NewClient(srv.URL+"/v1", key, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, &OpenAI{Client: c}
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "openai", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Streams recorded from real servers, and vLLM's documented format, are
+// read into the same answer, token counts and stop reason.
+func TestOpenAIGenerateFixtures(t *testing.T) {
+	tests := []struct {
+		fixture                    string
+		text                       string
+		promptTokens, outputTokens int
+		truncated                  bool
+	}{
+		{"ollama-v1-stop.sse", "The three primary colors are red, blue, and yellow.", 36, 13, false},
+		{"ollama-v1-length.sse", "Here is the count from 1 to", 36, 8, true},
+		// Without a usage block the token counts stay unmeasured.
+		{"ollama-v1-no-usage.sse", "The three primary colors are red, blue, and yellow.", 0, 0, false},
+		// The thinking isn't part of the answer the checks see.
+		{"ollama-v1-reasoning.sse", "5", 23, 103, false},
+		{"llamacpp-stop.sse", "5", 21, 136, false},
+		// Cut off while still thinking: no answer at all.
+		{"llamacpp-length.sse", "", 20, 8, true},
+		{"vllm-stop.sse", "Red, yellow and blue.", 18, 6, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			_, o := newOpenAI(t, "", fixture(t, tt.fixture))
+			resp, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Text != tt.text || resp.Truncated != tt.truncated {
+				t.Errorf("Text = %q, Truncated = %v; want %q, %v", resp.Text, resp.Truncated, tt.text, tt.truncated)
+			}
+			m := resp.Metrics
+			if m.PromptTokens != tt.promptTokens || m.OutputTokens != tt.outputTokens {
+				t.Errorf("tokens = %d in, %d out; want %d, %d", m.PromptTokens, m.OutputTokens, tt.promptTokens, tt.outputTokens)
+			}
+			// Generation time isn't reported, so speed stays unmeasured.
+			if m.GenerationDuration != 0 || m.TokensPerSecond() != 0 {
+				t.Errorf("GenerationDuration = %s, want unmeasured", m.GenerationDuration)
+			}
+			if m.TimeToFirstToken <= 0 || m.TimeToFirstToken > resp.Latency {
+				t.Errorf("TimeToFirstToken = %s, want it measured and within the latency %s", m.TimeToFirstToken, resp.Latency)
+			}
+		})
+	}
+}
+
+func TestOpenAIGenerateFails(t *testing.T) {
+	// A recorded stream cut off after its first few events, as when the
+	// connection drops part-way.
+	recorded := fixture(t, "ollama-v1-stop.sse")
+	end := bytes.Index(recorded, []byte(`" three"`))
+	if end < 0 {
+		t.Fatal("fixture changed: no chunk to cut before")
+	}
+	cut := recorded[:bytes.LastIndex(recorded[:end], []byte("\n\n"))+2]
+
+	for _, tt := range []struct {
+		name    string
+		stream  []byte
+		wantErr string
+	}{
+		{"cut off", cut, "the response ended before the model finished"},
+		{"error event", fixture(t, "error-midstream.sse"), "the model ran out of memory"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, o := newOpenAI(t, "", tt.stream)
+			_, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestOpenAIGenerateSends(t *testing.T) {
+	fake, o := newOpenAI(t, "", fixture(t, "vllm-stop.sse"))
+	opts := map[string]any{"temperature": 0.7, "seed": 8, "max_tokens": 64, "stop": []any{"END"}}
+	if _, err := o.Generate(context.Background(), Request{Model: "org/Model-7B", System: "Be brief.", Prompt: "Colors?", Options: opts}); err != nil {
+		t.Fatal(err)
+	}
+	got := fake.request(0)
+	msgs, _ := got["messages"].([]any)
+	if got["model"] != "org/Model-7B" || len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" {
+		t.Errorf("request = %v", got)
+	}
+	// The shared settings are the API's own names, so they are sent as written.
+	if got["temperature"] != 0.7 || got["seed"] != float64(8) || got["max_tokens"] != float64(64) || fmt.Sprint(got["stop"]) != "[END]" {
+		t.Errorf("request = %v, want the options as top-level fields", got)
+	}
+
+	if _, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := fake.request(1)["messages"].([]any); len(msgs) != 1 {
+		t.Errorf("messages = %v, want no empty system message", msgs)
+	}
+}
+
+func TestOpenAICheck(t *testing.T) {
+	_, o := newOpenAI(t, "", nil)
+	tests := []struct {
+		options string // YAML-like, decoded as JSON here
+		wantErr []string
+	}{
+		{`{"temperature": 0.7, "top_p": 0.9, "seed": 7, "max_tokens": 64, "stop": ["END"]}`, nil},
+		{`{"max_completion_tokens": 64}`, nil},
+		{`{"top_k": 20, "num_ctx": 4096}`, []string{
+			"options.num_ctx: an OpenAI-compatible server can't be sent it; it can send only temperature",
+			"options.top_k: an OpenAI-compatible server can't be sent it",
+		}},
+		{`{"num_predict": 64}`, []string{"options.num_predict: an OpenAI-compatible server can't be sent it; use max_tokens"}},
+		// Ollama's -1 means no limit; the API wants a positive count.
+		{`{"max_tokens": -1}`, []string{"options.max_tokens must be a whole number of at least 1, got -1"}},
+		{`{"max_tokens": 0}`, []string{"options.max_tokens must be a whole number of at least 1, got 0"}},
+		{`{"max_completion_tokens": 2.5}`, []string{"options.max_completion_tokens must be a whole number of at least 1, got 2.5"}},
+		{`{"max_tokens": "many"}`, []string{"options.max_tokens must be a whole number of at least 1, got many"}},
+	}
+	for _, tt := range tests {
+		var opts map[string]any
+		if err := json.Unmarshal([]byte(tt.options), &opts); err != nil {
+			t.Fatal(err)
+		}
+		err := o.Check(opts)
+		if len(tt.wantErr) == 0 {
+			if err != nil {
+				t.Errorf("%s: %v", tt.options, err)
+			}
+			continue
+		}
+		for _, want := range tt.wantErr {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error = %v, want it to contain %q", tt.options, err, want)
+			}
+		}
+	}
+
+	if err := (&OpenAI{}).Check(nil); err == nil || !strings.Contains(err.Error(), "set EVALWRIGHT_OPENAI_BASE_URL") {
+		t.Errorf("unconfigured: error = %v, want it to say how to configure the server", err)
+	}
+}
+
+// Prepare and Warm send a one-token request with the suite's options, under
+// the name the suite used for the token limit.
+func TestOpenAIPrepareAndWarm(t *testing.T) {
+	fake, o := newOpenAI(t, "", fixture(t, "vllm-stop.sse"))
+	opts := map[string]any{"temperature": 0.7, "max_completion_tokens": 256}
+	if _, err := o.Prepare(context.Background(), "m", opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Warm(context.Background(), "m", map[string]any{"seed": 7}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.request(0); got["max_completion_tokens"] != float64(1) || got["max_tokens"] != nil || got["temperature"] != 0.7 {
+		t.Errorf("Prepare sent %v, want max_completion_tokens 1 and the suite's other options", got)
+	}
+	if got := fake.request(1); got["max_tokens"] != float64(1) || got["seed"] != float64(7) {
+		t.Errorf("Warm sent %v, want max_tokens 1 and the suite's options", got)
+	}
+	if opts["max_completion_tokens"] != 256 {
+		t.Errorf("suite options changed to %v", opts)
+	}
+}
+
+func TestOpenAIPrepareErrors(t *testing.T) {
+	tests := []struct {
+		status  int
+		key     string
+		wantErr string
+	}{
+		{http.StatusUnauthorized, "", "the server requires an API key; set EVALWRIGHT_OPENAI_API_KEY"},
+		{http.StatusUnauthorized, testKey, "the server refused the API key in EVALWRIGHT_OPENAI_API_KEY"},
+		{http.StatusForbidden, testKey, "the server refused the API key"},
+		{http.StatusNotFound, "", `doesn't serve model "m", or the URL lacks the API prefix, such as /v1`},
+		// The server's message usually names the setting; the list says what was sent.
+		{http.StatusBadRequest, "", "rejected a request with the suite's options (max_tokens=1, temperature=hot): rejected with 400"},
+	}
+	for _, tt := range tests {
+		fake, o := newOpenAI(t, tt.key, nil)
+		fake.status = tt.status
+		_, err := o.Prepare(context.Background(), "m", map[string]any{"temperature": "hot"})
+		if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("HTTP %d: error = %v, want %q", tt.status, err, tt.wantErr)
+		}
+	}
+
+	// A server that isn't running.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	c, err := openai.NewClient(srv.URL+"/v1", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&OpenAI{Client: c}).Prepare(context.Background(), "m", nil); err == nil || !strings.Contains(err.Error(), "cannot reach the server") {
+		t.Errorf("server down: error = %v", err)
+	}
+}
+
+// stuck accepts a request and never answers it, until the client gives up.
+// It reads the body first: until then the server can't notice the client
+// leaving, and closing the test server would wait for it forever.
+func stuck(_ http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	<-r.Context().Done()
+}
+
+// The check before the run is a generation request, so a server that never
+// answers it must not hang the run: it is limited by Timeout (--timeout).
+func TestOpenAIPrepareTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(stuck))
+	t.Cleanup(srv.Close)
+	c, err := openai.NewClient(srv.URL+"/v1", "", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &OpenAI{Client: c, Timeout: 200 * time.Millisecond}
+
+	start := time.Now()
+	_, err = o.Prepare(context.Background(), "m", nil)
+	if err == nil || err.Error() != "the check before the run timed out after 200ms" {
+		t.Errorf("error = %v, want a timeout", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Prepare took %s, want about 200ms", took)
+	}
+
+	// Ctrl-C is a cancellation, not a timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, err := o.Prepare(ctx, "m", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: error = %v, want context.Canceled", err)
+	}
+}
+
+// redirect sends every request to target, whatever host its URL names, so
+// a client can be configured with a remote-looking URL in a test.
+type redirect struct{ target *url.URL }
+
+func (r redirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Scheme, req.URL.Host = r.target.Scheme, r.target.Host
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestOpenAIWarnsKeyInPlainText(t *testing.T) {
+	srv := httptest.NewServer(&fakeServer{stream: fixture(t, "vllm-stop.sse")})
+	t.Cleanup(srv.Close)
+	target, _ := url.Parse(srv.URL)
+	hc := &http.Client{Transport: redirect{target}}
+
+	for _, tt := range []struct {
+		url, key string
+		warn     bool
+	}{
+		{"http://llm.example.com/v1", testKey, true},
+		{"https://llm.example.com/v1", testKey, false},
+		{"http://llm.example.com/v1", "", false},
+	} {
+		c, err := openai.NewClient(tt.url, tt.key, hc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var warn bytes.Buffer
+		o := &OpenAI{Client: c, Warn: &warn}
+		for range 2 { // warned once, however many models are prepared
+			if _, err := o.Prepare(context.Background(), "m", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := 0
+		if tt.warn {
+			want = 1
+		}
+		got := warn.String()
+		if strings.Count(got, "warning:") != want {
+			t.Errorf("%s (key set: %v): warnings = %q, want %d", tt.url, tt.key != "", got, want)
+		}
+		if strings.Contains(got, testKey) {
+			t.Errorf("the warning shows the key: %q", got)
+		}
+	}
+}
+
+// The key must not reach anything Generate returns, even when the server
+// repeats the request's headers in its error.
+func TestOpenAIErrorsNeverShowKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprintf(w, `{"error":{"message":"upstream failed for %s"}}`, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := openai.NewClient(srv.URL+"/v1", testKey, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&OpenAI{Client: c}).Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+	if err == nil || strings.Contains(err.Error(), testKey) || !strings.Contains(err.Error(), "[redacted]") {
+		t.Errorf("error = %v, want the server's message with the key redacted", err)
+	}
+}

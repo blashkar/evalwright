@@ -1,0 +1,26 @@
+: Recorded from Ollama 0.40.22's /v1/chat/completions (llama3.2:3b) with max_tokens 8: cut off at the limit.
+
+: Scrubbed: id, created and timings removed; usage kept to its token counts.
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"Here"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" is"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" the"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" count"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" from"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"1"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" to"},"finish_reason":null}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: {"object":"chat.completion.chunk","model":"llama3.2:3b","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":36,"completion_tokens":8,"total_tokens":44}}
+
+data: [DONE]
+

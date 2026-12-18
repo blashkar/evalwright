@@ -1,0 +1,7 @@
+: Hand-written: a stream that fails part-way, with an error event in the
+: {"error": {"message": ...}} form servers use for errors.
+
+data: {"object":"chat.completion.chunk","model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Red"},"finish_reason":null}]}
+
+data: {"error":{"message":"the model ran out of memory","type":"internal_server_error","code":500}}
+

@@ -1,0 +1,16 @@
+: Hand-written to match vLLM's format: not a recording. vLLM sends "usage": null on
+: each chunk when stream_options.include_usage is set, then the counts in a last chunk
+: with no choices. The model ID has a slash, as vLLM serves models by their repository name.
+
+data: {"object":"chat.completion.chunk","model":"example-org/example-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"object":"chat.completion.chunk","model":"example-org/example-model","choices":[{"index":0,"delta":{"content":"Red, yellow"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"object":"chat.completion.chunk","model":"example-org/example-model","choices":[{"index":0,"delta":{"content":" and blue."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"object":"chat.completion.chunk","model":"example-org/example-model","choices":[{"index":0,"delta":{"content":""},"logprobs":null,"finish_reason":"stop","stop_reason":null}],"usage":null}
+
+data: {"object":"chat.completion.chunk","model":"example-org/example-model","choices":[],"usage":{"prompt_tokens":18,"total_tokens":24,"completion_tokens":6}}
+
+data: [DONE]
+

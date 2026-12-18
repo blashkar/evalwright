@@ -64,10 +64,20 @@ type Provider interface {
 // Preparer is implemented by providers that must check or set up a model
 // before it is used, for example making sure it is downloaded. The runner
 // prepares every model before running any case, so a missing model fails
-// the run immediately. Prepare returns what the provider knows about the
-// model.
+// the run immediately. options are the suite's options, for a provider
+// that checks the server accepts them. Prepare returns what the provider
+// knows about the model.
 type Preparer interface {
-	Prepare(ctx context.Context, model string) (ModelInfo, error)
+	Prepare(ctx context.Context, model string, options map[string]any) (ModelInfo, error)
+}
+
+// Checker is implemented by providers that can tell, without contacting a
+// server, that they can't run a suite: they aren't configured, or can't
+// send one of its options. The runner checks every suite before running
+// any, so such a mistake fails in seconds rather than after other suites
+// have run, and an option is never silently dropped from what is measured.
+type Checker interface {
+	Check(options map[string]any) error
 }
 
 // ModelInfo identifies the exact build of a model, and the software that
