@@ -120,6 +120,25 @@ func TestOpenAIGenerateFixtures(t *testing.T) {
 	}
 }
 
+// The server's model ID and backend fingerprint are recorded as it reports
+// them, and left empty when it doesn't.
+func TestOpenAIGenerateServedModel(t *testing.T) {
+	for _, tt := range []struct{ fixture, served, backend string }{
+		{"ollama-v1-stop.sse", "llama3.2:3b", "fp_ollama"},
+		{"llamacpp-stop.sse", "tiny-model", "b13449-0e66caddc"},
+		{"vllm-stop.sse", "example-org/example-model", ""},
+	} {
+		_, o := newOpenAI(t, "", fixture(t, tt.fixture))
+		resp, err := o.Generate(context.Background(), Request{Model: "requested-name", Prompt: "hi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ServedModel != tt.served || resp.Backend != tt.backend {
+			t.Errorf("%s: served %q, backend %q; want %q, %q", tt.fixture, resp.ServedModel, resp.Backend, tt.served, tt.backend)
+		}
+	}
+}
+
 func TestOpenAIGenerateFails(t *testing.T) {
 	// A recorded stream cut off after its first few events, as when the
 	// connection drops part-way.

@@ -51,6 +51,12 @@ type Model struct {
 	Processor     string `json:"processor,omitempty"`
 	ContextLength int    `json:"context_length,omitempty"`
 	Parallel      int    `json:"parallel,omitempty"`
+	// ServedModels and Backends are the model IDs and backend fingerprints
+	// the server reported, for providers that report them. They are kept
+	// apart from Digest and Engine: they are the server's word, not a
+	// hash of the model or a version evalwright looked up.
+	ServedModels []string `json:"served_models,omitempty"`
+	Backends     []string `json:"backends,omitempty"`
 	// Sampling records the sampling settings the model used, for the
 	// record. A change shows up elsewhere: in the suite's options, or as a
 	// new model build if the model's defaults changed.
@@ -168,6 +174,8 @@ func fromReport(rep *runner.Report) Suite {
 			Processor:       loads[ms.Model].Processor,
 			ContextLength:   loads[ms.Model].ContextLength,
 			Parallel:        rep.Parallel,
+			ServedModels:    infos[ms.Model].ServedModels,
+			Backends:        infos[ms.Model].Backends,
 			Sampling:        infos[ms.Model].Sampling,
 			LatencyP50:      ms.LatencyP50,
 			TokensPerSecond: ms.TokensPerSecond,

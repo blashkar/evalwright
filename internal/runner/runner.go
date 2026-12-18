@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,10 @@ type Result struct {
 	// off. A check that fails on such an answer may be failing on what's
 	// missing rather than on what the model said.
 	Truncated bool `json:"truncated,omitempty"`
+	// ServedModel and Backend are the model ID and backend fingerprint the
+	// server reported for this answer, if it reports them.
+	ServedModel string `json:"served_model,omitempty"`
+	Backend     string `json:"backend,omitempty"`
 	// Seed is the seed this sample was generated with, if the suite sets one,
 	// so a surprising answer can be reproduced exactly.
 	Seed *int64 `json:"seed,omitempty"`
@@ -74,6 +79,12 @@ type ModelInfo struct {
 	// setting neither sets is left out: the engine's built-in default
 	// applied, which depends on the engine's version.
 	Sampling map[string]Setting `json:"sampling,omitempty"`
+	// ServedModels and Backends are the distinct model IDs and backend
+	// fingerprints the server reported in this model's answers, sorted.
+	// More than one served model means the answers came from different
+	// models, for example an endpoint that routes requests.
+	ServedModels []string `json:"served_models,omitempty"`
+	Backends     []string `json:"backends,omitempty"`
 }
 
 // Setting is the value of one sampling setting, and where it came from.
@@ -185,12 +196,28 @@ func (r *Runner) Run(ctx context.Context, s *suite.Suite) (*Report, error) {
 			rep.Loads = append(rep.Loads, *load)
 		}
 		rep.Results = append(rep.Results, results...)
+		if i := slices.IndexFunc(rep.Models, func(m ModelInfo) bool { return m.Model == t.spec }); i >= 0 {
+			rep.Models[i].ServedModels = distinct(results, func(r Result) string { return r.ServedModel })
+			rep.Models[i].Backends = distinct(results, func(r Result) string { return r.Backend })
+		}
 		if err != nil {
 			rep.Interrupted = true
 			return rep, err
 		}
 	}
 	return rep, nil
+}
+
+// distinct returns the sorted, distinct non-empty values of field in results.
+func distinct(results []Result, field func(Result) string) []string {
+	var out []string
+	for _, r := range results {
+		if v := field(r); v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Check reports the problems in s that can be found without contacting a
@@ -406,6 +433,7 @@ func (r *Runner) runOne(ctx context.Context, t target, s *suite.Suite, j job) Re
 	res.Output = resp.Text
 	res.Latency = resp.Latency
 	res.Truncated = resp.Truncated
+	res.ServedModel, res.Backend = resp.ServedModel, resp.Backend
 	res.Metrics = resp.Metrics
 
 	out := assert.Output{Text: resp.Text, Latency: resp.Latency}

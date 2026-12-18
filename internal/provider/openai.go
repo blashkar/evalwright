@@ -85,8 +85,15 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 	var text strings.Builder
 	var m Metrics
 	truncated := false
+	var served, backend string
 	err := o.Client.Chat(ctx, openai.ChatRequest{Model: req.Model, Messages: msgs, Parameters: req.Options},
 		func(ch openai.Chunk) error {
+			if served == "" {
+				served = ch.Model
+			}
+			if backend == "" {
+				backend = ch.SystemFingerprint
+			}
 			for _, c := range ch.Choices {
 				// A reasoning model's first tokens are its thinking, which
 				// also keeps the user waiting, so either counts.
@@ -110,7 +117,10 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return Response{Text: text.String(), Latency: time.Since(start), Truncated: truncated, Metrics: m}, nil
+	return Response{
+		Text: text.String(), Latency: time.Since(start), Truncated: truncated,
+		ServedModel: served, Backend: backend, Metrics: m,
+	}, nil
 }
 
 // Prepare implements Preparer. It sends a one-token request with the

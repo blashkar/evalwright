@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -330,6 +331,52 @@ func TestRunRecordsSampling(t *testing.T) {
 	want := map[string]Setting{"temperature": {Value: 0.7, From: "suite"}, "top_k": {Value: 64.0, From: "model"}}
 	if got := rep.Models[0].Sampling; !reflect.DeepEqual(got, want) {
 		t.Errorf("Sampling = %v, want %v", got, want)
+	}
+}
+
+// serving reports which model answered: model-a for the first sample,
+// model-b for the rest, as an endpoint that routes requests might.
+type serving struct{ provider.Mock }
+
+func (serving) Prepare(context.Context, string, map[string]any) (provider.ModelInfo, error) {
+	return provider.ModelInfo{}, nil
+}
+
+func (p *serving) Generate(ctx context.Context, req provider.Request) (provider.Response, error) {
+	resp, err := p.Mock.Generate(ctx, req)
+	resp.ServedModel, resp.Backend = "model-b", "fp-1"
+	if req.Options["seed"] == int64(7) {
+		resp.ServedModel = "model-a"
+	}
+	return resp, err
+}
+
+func TestRunRecordsServedModels(t *testing.T) {
+	r := Runner{Providers: provider.Registry{"s": &serving{}, "mock": &provider.Mock{}}}
+	s := mustParse(t, "name: s\nmodels: [s:x, mock:y]\noptions: {seed: 7}\nsamples: 3\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	rep, err := r.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Results[0]; got.ServedModel != "model-a" || got.Backend != "fp-1" {
+		t.Errorf("result = %+v, want the served model and backend", got)
+	}
+	m := rep.Models[0]
+	if !slices.Equal(m.ServedModels, []string{"model-a", "model-b"}) || !slices.Equal(m.Backends, []string{"fp-1"}) {
+		t.Errorf("model info = %+v, want both served models and the backend, sorted", m)
+	}
+	// They are the server's word, not a digest or an engine version.
+	if m.Digest != "" || m.Engine != "" {
+		t.Errorf("Digest = %q, Engine = %q; want both empty", m.Digest, m.Engine)
+	}
+
+	// A provider that reports neither leaves them out of the JSON.
+	b, err := json.Marshal(rep.Results[len(rep.Results)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "served_model") || strings.Contains(string(b), "backend") {
+		t.Errorf("JSON = %s, want no served_model or backend", b)
 	}
 }
 

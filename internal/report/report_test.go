@@ -314,8 +314,8 @@ func TestTableBaseline(t *testing.T) {
 					Digest: "sha256:0123456789abcdef", BaseDigest: "sha256:fedcba9876543210",
 					LatencyP50: 120 * time.Millisecond, BaseLatencyP50: 100 * time.Millisecond,
 					Tested: 2, SamplesNeeded: 6,
-					Runtime:      []baseline.RuntimeChange{{What: "engine", Now: "ollama 0.32.15", Base: "ollama 0.31.0"}},
-					Reproducible: 2, Reproduced: 1,
+					Runtime:         []baseline.RuntimeChange{{What: "engine", Now: "ollama 0.32.15", Base: "ollama 0.31.0"}},
+					RuntimeReported: true, Reproducible: 2, Reproduced: 1,
 				},
 				{Model: "b", New: true},
 			},
@@ -367,5 +367,73 @@ func TestTableBaseline(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "PASS  cmp") {
 		t.Errorf("want PASS:\n%s", buf.String())
+	}
+}
+
+func TestTableMixedServedModels(t *testing.T) {
+	rep := sampleReport()
+	rep.Models = []runner.ModelInfo{{Model: "mock:a", ServedModels: []string{"model-a", "model-b"}}}
+	var buf bytes.Buffer
+	if err := Table(&buf, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "mock:a: mixed: the server said 2 different models answered (model-a, model-b), so these results mix them."; !strings.Contains(buf.String(), want) {
+		t.Errorf("table missing %q\n%s", want, buf.String())
+	}
+
+	rep.Models[0].ServedModels = []string{"model-a"}
+	buf.Reset()
+	if err := Table(&buf, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "mixed") {
+		t.Errorf("one served model isn't mixed:\n%s", buf.String())
+	}
+}
+
+// Causes are named only when the provider reports what runs the model.
+func TestReproductionNote(t *testing.T) {
+	tests := []struct {
+		m         baseline.ModelResult
+		want, not string
+	}{
+		{baseline.ModelResult{Reproducible: 4, Reproduced: 4}, "", ""},
+		{
+			baseline.ModelResult{RuntimeReported: true, Reproducible: 4, Reproduced: 3},
+			"1 of 4 cases gave different answers with the same inputs, seeds, model build and runtime, so they are tested too. A seed repeats an answer only if",
+			"",
+		},
+		{
+			baseline.ModelResult{Reproducible: 4, Reproduced: 3},
+			"1 of 4 cases gave different answers with the same inputs and seeds, so they are tested too. The server doesn't report what runs the model",
+			"--parallel",
+		},
+		{
+			baseline.ModelResult{Reproducible: 4},
+			"No case gave the same answers as in the baseline with the same inputs and seeds, so every case is tested.",
+			"--parallel",
+		},
+	}
+	for _, tt := range tests {
+		got := reproductionNote(tt.m)
+		if tt.want == "" && got != "" || !strings.Contains(got, tt.want) {
+			t.Errorf("%+v: note = %q, want %q", tt.m, got, tt.want)
+		}
+		if tt.not != "" && strings.Contains(got, tt.not) {
+			t.Errorf("%+v: note = %q, names %s for a provider that reports nothing", tt.m, got, tt.not)
+		}
+	}
+}
+
+func TestTableServedModelChanged(t *testing.T) {
+	var buf bytes.Buffer
+	cmp := &baseline.Comparison{Suite: "demo", Models: []baseline.ModelResult{{
+		Model: "mock:a", ServedModels: []string{"model-v2"}, BaseServedModels: []string{"model-v1"},
+	}}}
+	if err := writeBaseline(&buf, cmp); err != nil {
+		t.Fatal(err)
+	}
+	if want := "served model changed: model-v2, was model-v1"; !strings.Contains(buf.String(), want) {
+		t.Errorf("missing %q:\n%s", want, buf.String())
 	}
 }

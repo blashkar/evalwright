@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
@@ -81,6 +82,13 @@ type ModelResult struct {
 	Reproducible, Reproduced int
 	// Digest and BaseDigest identify the model builds, if known.
 	Digest, BaseDigest string
+	// ServedModels and BaseServedModels are the model IDs the server
+	// reported, if it reports them.
+	ServedModels, BaseServedModels []string
+	// RuntimeReported is set if the provider reports what runs the model,
+	// such as the engine's version or the processor. Without it, nothing
+	// evalwright records can explain answers that don't repeat.
+	RuntimeReported bool
 	// Runtime lists the differences from the baseline in what ran the
 	// model, such as the engine's version or where the model ran.
 	Runtime []RuntimeChange
@@ -91,7 +99,8 @@ type ModelResult struct {
 
 // RuntimeChange is one difference from the baseline in what ran a model.
 type RuntimeChange struct {
-	// What is "engine", "processor", "context length" or "parallel".
+	// What is "engine", "backend", "processor", "context length" or
+	// "parallel".
 	What      string
 	Now, Base string
 }
@@ -113,6 +122,7 @@ func runtimeChanges(now, base Model) []RuntimeChange {
 		return strconv.Itoa(n)
 	}
 	add("engine", now.Engine, base.Engine)
+	add("backend", strings.Join(now.Backends, ", "), strings.Join(base.Backends, ", "))
 	add("processor", now.Processor, base.Processor)
 	add("context length", num(now.ContextLength), num(base.ContextLength))
 	add("parallel", num(now.Parallel), num(base.Parallel))
@@ -123,6 +133,13 @@ func runtimeChanges(now, base Model) []RuntimeChange {
 // build since the baseline.
 func (m ModelResult) BuildChanged() bool {
 	return m.Digest != "" && m.BaseDigest != "" && m.Digest != m.BaseDigest
+}
+
+// ServedModelChanged reports whether the server said a different model
+// answered than in the baseline. A baseline saved before evalwright
+// recorded it has none, which isn't a change.
+func (m ModelResult) ServedModelChanged() bool {
+	return len(m.ServedModels) > 0 && len(m.BaseServedModels) > 0 && !slices.Equal(m.ServedModels, m.BaseServedModels)
 }
 
 // LatencyIncrease returns how much slower the median latency is than the
@@ -186,22 +203,28 @@ func Compare(base *File, rep *runner.Report) *Comparison {
 // run didn't reach because it was interrupted aren't reported as removed.
 func compareModel(now, base Model, interrupted bool) (ModelResult, []CaseResult) {
 	mr := ModelResult{
-		Model:          now.Model,
-		Digest:         now.Digest,
-		BaseDigest:     base.Digest,
-		LatencyP50:     now.LatencyP50,
-		BaseLatencyP50: base.LatencyP50,
-		Runtime:        runtimeChanges(now, base),
+		Model:            now.Model,
+		Digest:           now.Digest,
+		BaseDigest:       base.Digest,
+		ServedModels:     now.ServedModels,
+		BaseServedModels: base.ServedModels,
+		RuntimeReported:  now.Engine != "" || now.Processor != "",
+		LatencyP50:       now.LatencyP50,
+		BaseLatencyP50:   base.LatencyP50,
+		Runtime:          runtimeChanges(now, base),
 	}
 	// What changed for the whole model is a change for each of its cases.
 	var modelChanges []string
 	if mr.BuildChanged() {
 		modelChanges = append(modelChanges, "model build")
 	}
+	if mr.ServedModelChanged() {
+		modelChanges = append(modelChanges, "served model")
+	}
 	for _, c := range mr.Runtime {
 		what := "runtime"
-		if c.What == "engine" {
-			what = "engine"
+		if c.What == "engine" || c.What == "backend" {
+			what = c.What
 		}
 		if !slices.Contains(modelChanges, what) {
 			modelChanges = append(modelChanges, what)
