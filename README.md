@@ -130,7 +130,7 @@ Before running anything, evalwright checks that every model is installed. `--pul
 
 Any other option is sent to Ollama as written, so Ollama's own names, like `num_predict`, `num_ctx` and `top_k`, work as before. Setting the token limit under more than one name, for example `max_tokens` and `num_predict`, is an error. So is a `stop` that isn't a string or a list of strings.
 
-Ollama used to ignore `max_tokens` and `max_completion_tokens`, so a suite that set one of them now gets that limit, and its answers can change. Its fingerprints don't change, since they hash the options as written. Compared with a baseline saved before, it shows the changed cases as "answers only".
+Before this, evalwright passed `max_tokens` and `max_completion_tokens` to Ollama as written, and Ollama ignores them. A suite that set one of them now gets that limit, so its answers can change. Its fingerprints don't change, since they hash the options as written. Compared with a baseline saved before, it shows the changed cases as "answers only".
 
 ### Samples and seeds
 
