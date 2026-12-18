@@ -154,6 +154,9 @@ func TestServedModelID(t *testing.T) {
 		"org/Model-7B-Instruct":                  "org/Model-7B-Instruct",
 		"llama3.2:3b":                            "llama3.2:3b",
 		"tiny-model":                             "tiny-model",
+		"/models/qwen-dir/":                      "qwen-dir",
+		`C:\models\qwen-dir\`:                    "qwen-dir",
+		"/":                                      "",
 		"":                                       "",
 	} {
 		if got := servedModelID(in); got != want {

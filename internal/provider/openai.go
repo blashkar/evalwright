@@ -134,10 +134,10 @@ func servedModelID(id string) string {
 	if !looksLikePath(id) {
 		return id
 	}
-	if i := strings.LastIndexAny(id, `/\`); i >= 0 {
-		return id[i+1:]
-	}
-	return id
+	// A folder may be named with a trailing separator: its name is the
+	// last part before it. A bare "/" names nothing, so nothing is recorded.
+	id = strings.TrimRight(id, `/\`)
+	return id[strings.LastIndexAny(id, `/\`)+1:]
 }
 
 // looksLikePath reports whether id is an absolute, home-relative or
