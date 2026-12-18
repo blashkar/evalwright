@@ -132,7 +132,7 @@ evalwright doesn't read `OPENAI_BASE_URL` or `OPENAI_API_KEY`: other tools often
 
 Models are named as the server lists them, for example `openai:tiny-model` or `openai:org/Model-7B-Instruct`; `evalwright models` lists them when `EVALWRIGHT_OPENAI_BASE_URL` is set. `--pull` doesn't apply: the server decides which models it serves.
 
-Before any case runs, evalwright sends each model a one-token request with the suite's options, so a wrong URL, key or model name, or an option the server rejects, fails the run at once (exit 2) with the server's message. The same request just before a model's cases makes a server that loads models on demand load it then, so the LOAD column shows that time instead of the first case's latency.
+Before any case runs, evalwright sends each model a one-token request with the suite's options, so a wrong URL, key or model name, or an option the server rejects, fails the run at once (exit 2) with the server's message. The same request is sent again just before a model's cases, so on a server that loads models on demand the first case's latency doesn't include loading the model. The LOAD column can show near 0 for such servers, since the check before the run may already have loaded it. The check is limited by `--timeout`, like every request.
 
 What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. Nor do they report the model's build, the engine's version or where the model runs, so evalwright can't tell when those change; a baseline still checks whether answers repeat.
 

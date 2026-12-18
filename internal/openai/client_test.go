@@ -152,6 +152,16 @@ func TestErrorsRedactKey(t *testing.T) {
 	}
 }
 
+// A key too short to be a secret isn't redacted: replacing every "ab"
+// would make each message unreadable.
+func TestShortKeyNotRedacted(t *testing.T) {
+	c := newTestClient(t, "ab", echo(http.StatusBadRequest))
+	err := c.Chat(context.Background(), ChatRequest{Model: "m"}, func(Chunk) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "bad request: Bearer ab") {
+		t.Errorf("error = %v, want the message unchanged", err)
+	}
+}
+
 func TestChatRequest(t *testing.T) {
 	for _, key := range []string{testKey, ""} {
 		var body map[string]any

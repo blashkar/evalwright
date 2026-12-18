@@ -136,11 +136,16 @@ func StatusCode(err error) int {
 	return 0
 }
 
+// minRedactedKey is the shortest key that is redacted. A shorter one is
+// no secret worth hiding, and replacing every occurrence of, say, "a"
+// would make each message unreadable.
+const minRedactedKey = 8
+
 // redact removes the API key from text that came from the server, which
 // may echo parts of the request. The key must never reach an error, the
 // results or a baseline.
 func (c *Client) redact(s string) string {
-	if c.key == "" {
+	if len(c.key) < minRedactedKey {
 		return s
 	}
 	return strings.ReplaceAll(s, c.key, "[redacted]")
