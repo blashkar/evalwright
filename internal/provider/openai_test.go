@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blashkar/evalwright/internal/openai"
 )
@@ -266,6 +268,42 @@ func TestOpenAIPrepareErrors(t *testing.T) {
 	}
 	if _, err := (&OpenAI{Client: c}).Prepare(context.Background(), "m", nil); err == nil || !strings.Contains(err.Error(), "cannot reach the server") {
 		t.Errorf("server down: error = %v", err)
+	}
+}
+
+// stuck accepts a request and never answers it, until the client gives up.
+// It reads the body first: until then the server can't notice the client
+// leaving, and closing the test server would wait for it forever.
+func stuck(_ http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	<-r.Context().Done()
+}
+
+// The check before the run is a generation request, so a server that never
+// answers it must not hang the run: it is limited by Timeout (--timeout).
+func TestOpenAIPrepareTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(stuck))
+	t.Cleanup(srv.Close)
+	c, err := openai.NewClient(srv.URL+"/v1", "", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &OpenAI{Client: c, Timeout: 200 * time.Millisecond}
+
+	start := time.Now()
+	_, err = o.Prepare(context.Background(), "m", nil)
+	if err == nil || err.Error() != "the check before the run timed out after 200ms" {
+		t.Errorf("error = %v, want a timeout", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Prepare took %s, want about 200ms", took)
+	}
+
+	// Ctrl-C is a cancellation, not a timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, err := o.Prepare(ctx, "m", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: error = %v, want context.Canceled", err)
 	}
 }
 

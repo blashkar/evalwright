@@ -103,7 +103,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		progress = io.Discard
 	}
 
-	providers, err := newProviders(opts.pull, progress, errOut)
+	providers, err := newProviders(opts.pull, opts.timeout, progress, errOut)
 	if err != nil {
 		return err
 	}
@@ -246,9 +246,11 @@ func sameFile(a, b string) bool {
 }
 
 // newProviders returns every provider a suite can use. Creating them makes no
-// network calls; a server is only contacted if a suite uses it. Progress
-// goes to log; warnings, which are shown even with --quiet, to warn.
-func newProviders(pull bool, log, warn io.Writer) (provider.Registry, error) {
+// network calls; a server is only contacted if a suite uses it. timeout is
+// --timeout, for providers whose checks before a run are requests that
+// may not be answered. Progress goes to log; warnings, which are shown
+// even with --quiet, to warn.
+func newProviders(pull bool, timeout time.Duration, log, warn io.Writer) (provider.Registry, error) {
 	client, err := ollama.FromEnv()
 	if err != nil {
 		return nil, err
@@ -260,7 +262,7 @@ func newProviders(pull bool, log, warn io.Writer) (provider.Registry, error) {
 	return provider.Registry{
 		"mock":   &provider.Mock{},
 		"ollama": &provider.Ollama{Client: client, AutoPull: pull, Log: log},
-		"openai": &provider.OpenAI{Client: server, Warn: warn},
+		"openai": &provider.OpenAI{Client: server, Warn: warn, Timeout: timeout},
 	}, nil
 }
 

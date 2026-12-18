@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
 	"github.com/blashkar/evalwright/internal/suite"
@@ -356,6 +358,33 @@ func TestRunOpenAIChecksBeforeContactingServer(t *testing.T) {
 	path = writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
 	if _, _, err := execute(t, "run", path, "-q"); err == nil || !strings.Contains(err.Error(), "set EVALWRIGHT_OPENAI_BASE_URL") {
 		t.Errorf("unconfigured: err = %v", err)
+	}
+}
+
+// A server that never answers the check before the run fails the run once
+// --timeout passes, instead of hanging it.
+func TestRunOpenAITimeoutBeforeRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// Read the body so the server notices when the client gives up.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := execute(t, "run", path, "-q", "--timeout", "200ms")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, errSuiteFailed) || !strings.Contains(err.Error(), "timed out after 200ms") {
+			t.Errorf("err = %v, want a timeout before any case", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run hung")
 	}
 }
 

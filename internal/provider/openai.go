@@ -25,6 +25,11 @@ type OpenAI struct {
 	// Warn receives warnings about the configuration, such as an API key
 	// sent unencrypted. May be nil.
 	Warn io.Writer
+	// Timeout limits Prepare's request, which, unlike checking that an
+	// Ollama model is installed, is a generation that a busy or stuck
+	// server may never answer. Zero means no limit. Warm and Generate are
+	// limited by the runner instead.
+	Timeout time.Duration
 
 	warnOnce sync.Once
 }
@@ -112,7 +117,17 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 // suite's options, so a wrong URL, key or model name, or an option the
 // server rejects, fails the run before any case runs.
 func (o *OpenAI) Prepare(ctx context.Context, model string, options map[string]any) (ModelInfo, error) {
-	return ModelInfo{}, o.probe(ctx, model, options)
+	if o.Timeout <= 0 {
+		return ModelInfo{}, o.probe(ctx, model, options)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	err := o.probe(probeCtx, model, options)
+	// Only this limit's own expiry is a timeout; Ctrl-C stays a cancellation.
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return ModelInfo{}, fmt.Errorf("the check before the run timed out after %s", o.Timeout)
+	}
+	return ModelInfo{}, err
 }
 
 // Warm implements Warmer. It repeats Prepare's request just before the
