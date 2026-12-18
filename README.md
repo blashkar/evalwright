@@ -193,6 +193,7 @@ After the per-request rows and the failures, evalwright prints these summaries, 
 | PASSED, PASS RATE | Passing results out of all results. A request that got no answer counts as a failure. |
 | 95% INTERVAL | The range the model's true pass rate is likely in, given how many cases and samples the run had. See below. |
 | ERRORS | Requests that got no answer (timeouts, connection errors). |
+| TRUNCATED | Answers cut off because the model reached its token limit (`num_predict`, or the context length) before finishing. Shown only when there are any. A failure on such an answer says so, since a check may fail on the missing part; raise `num_predict` or `num_ctx` in `options` if the limit is too low for the task. |
 
 **Comparison** (shown when a suite has several models) sets every model against the first one listed, case by case. The first model is the reference: typically the one you use now, and the question is whether another would do as well. For each model it reports the difference in pass rate in percentage points with its 95% interval, says whether the difference is significant, and lists the cases where one model is significantly better. Below 10 cases it warns that the result describes those cases, not the task in general.
 

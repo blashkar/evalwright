@@ -537,6 +537,32 @@ func TestSummarySpeedMetrics(t *testing.T) {
 	}
 }
 
+// truncating answers every request with a cut-off answer.
+type truncating struct{}
+
+func (truncating) Generate(context.Context, provider.Request) (provider.Response, error) {
+	return provider.Response{Text: "The three reasons are: first,", Truncated: true}, nil
+}
+
+func TestRunRecordsTruncatedAnswers(t *testing.T) {
+	r := Runner{Providers: provider.Registry{"cut": truncating{}, "mock": &provider.Mock{}}}
+	s := mustParse(t, "name: s\nmodels: [cut:a, mock:b]\nprompt: hi\ncases: [{assert: [{contains: third}]}]\n")
+	rep, err := r.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Results[0].Truncated || rep.Results[1].Truncated {
+		t.Errorf("Truncated = %v, %v; want only the cut-off answer marked", rep.Results[0].Truncated, rep.Results[1].Truncated)
+	}
+	// Truncation is recorded, not judged: the checks alone decide.
+	if rep.Results[0].Pass {
+		t.Error("a truncated answer that fails its check passed")
+	}
+	if sum := rep.Summary(); sum[0].Truncated != 1 || sum[1].Truncated != 0 {
+		t.Errorf("summary Truncated = %d, %d; want 1, 0", sum[0].Truncated, sum[1].Truncated)
+	}
+}
+
 func TestCaseSummaries(t *testing.T) {
 	rep := &Report{Results: []Result{
 		{Case: "a", Model: "x", Pass: true},
