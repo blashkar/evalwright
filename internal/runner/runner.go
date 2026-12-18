@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -193,9 +194,10 @@ func (r *Runner) Run(ctx context.Context, s *suite.Suite) (*Report, error) {
 }
 
 // Check reports the problems in s that can be found without contacting a
-// model: unknown providers, prompts that don't render and invalid
-// assertions. Run does the same checks, but calling Check on every suite
-// first finds a mistake in the last suite before the others run.
+// model: unknown providers, options a provider can't send, prompts that
+// don't render and invalid assertions. Run does the same checks, but
+// calling Check on every suite first finds a mistake in the last suite
+// before the others run.
 func (r *Runner) Check(s *suite.Suite) error {
 	_, _, err := r.compile(s)
 	return err
@@ -212,7 +214,7 @@ func (r *Runner) prepare(ctx context.Context, s *suite.Suite) ([]target, []prepa
 	var models []ModelInfo
 	for _, t := range targets {
 		if p, ok := t.p.(provider.Preparer); ok {
-			info, err := p.Prepare(ctx, t.model)
+			info, err := p.Prepare(ctx, t.model, s.Options)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("model %q: %w", t.spec, err))
 				continue
@@ -231,6 +233,7 @@ func (r *Runner) compile(s *suite.Suite) ([]target, []preparedCase, error) {
 	var errs []error
 
 	targets := make([]target, 0, len(s.Models))
+	checked := map[string]bool{} // provider names
 	for _, spec := range s.Models {
 		p, model, err := r.Providers.Resolve(spec)
 		if err != nil {
@@ -238,6 +241,15 @@ func (r *Runner) compile(s *suite.Suite) ([]target, []preparedCase, error) {
 			continue
 		}
 		targets = append(targets, target{spec: spec, model: model, p: p})
+		// Once per provider: the options are the suite's, the same for
+		// each of its models.
+		name, _, _ := strings.Cut(spec, ":")
+		if c, ok := p.(provider.Checker); ok && !checked[name] {
+			checked[name] = true
+			if err := c.Check(s.Options); err != nil {
+				errs = append(errs, fmt.Errorf("model %q: %w", spec, err))
+			}
+		}
 	}
 
 	cases := make([]preparedCase, 0, len(s.Cases))

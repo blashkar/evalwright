@@ -31,7 +31,7 @@ func TestOllamaIntegration(t *testing.T) {
 	}
 
 	o := &Ollama{Client: client, AutoPull: true, Log: testLog{t}}
-	info, err := o.Prepare(ctx, model)
+	info, err := o.Prepare(ctx, model, nil)
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestOllamaIntegration(t *testing.T) {
 	}
 
 	// AutoPull is on, so the pull itself must fail for a model that doesn't exist.
-	if _, err := o.Prepare(ctx, "evalwright-no-such-model:0b"); err == nil {
+	if _, err := o.Prepare(ctx, "evalwright-no-such-model:0b", nil); err == nil {
 		t.Error("Prepare of a nonexistent model succeeded")
 	} else {
 		t.Logf("nonexistent model: %v", err)

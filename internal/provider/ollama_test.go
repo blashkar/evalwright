@@ -188,7 +188,7 @@ func TestOllamaGenerateOmitsEmptySystem(t *testing.T) {
 func TestOllamaPrepare(t *testing.T) {
 	t.Run("installed", func(t *testing.T) {
 		_, client := newFakeOllama(t, "llama3.2:3b", "qwen3:latest")
-		info, err := (&Ollama{Client: client}).Prepare(context.Background(), "llama3.2:3b")
+		info, err := (&Ollama{Client: client}).Prepare(context.Background(), "llama3.2:3b", nil)
 		if err != nil {
 			t.Fatalf("Prepare: %v", err)
 		}
@@ -200,14 +200,14 @@ func TestOllamaPrepare(t *testing.T) {
 			t.Errorf("info = %+v, want %+v", info, want)
 		}
 		// A model named without a tag is installed as :latest.
-		if info, err := (&Ollama{Client: client}).Prepare(context.Background(), "qwen3"); err != nil || info.Digest != "digest-of-qwen3:latest" {
+		if info, err := (&Ollama{Client: client}).Prepare(context.Background(), "qwen3", nil); err != nil || info.Digest != "digest-of-qwen3:latest" {
 			t.Errorf("untagged model: info = %+v, err = %v", info, err)
 		}
 	})
 
 	t.Run("missing without pull", func(t *testing.T) {
 		_, client := newFakeOllama(t)
-		_, err := (&Ollama{Client: client}).Prepare(context.Background(), "llama3.2:1b")
+		_, err := (&Ollama{Client: client}).Prepare(context.Background(), "llama3.2:1b", nil)
 		if err == nil || !strings.Contains(err.Error(), "ollama pull llama3.2:1b") {
 			t.Errorf("error = %v, want a hint to pull the model", err)
 		}
@@ -217,7 +217,7 @@ func TestOllamaPrepare(t *testing.T) {
 		fake, client := newFakeOllama(t)
 		var log bytes.Buffer
 		o := &Ollama{Client: client, AutoPull: true, Log: &log}
-		info, err := o.Prepare(context.Background(), "llama3.2:1b")
+		info, err := o.Prepare(context.Background(), "llama3.2:1b", nil)
 		if err != nil {
 			t.Fatalf("Prepare: %v", err)
 		}

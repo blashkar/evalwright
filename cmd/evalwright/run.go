@@ -14,6 +14,7 @@ import (
 
 	"github.com/blashkar/evalwright/internal/baseline"
 	"github.com/blashkar/evalwright/internal/ollama"
+	"github.com/blashkar/evalwright/internal/openai"
 	"github.com/blashkar/evalwright/internal/provider"
 	"github.com/blashkar/evalwright/internal/report"
 	"github.com/blashkar/evalwright/internal/runner"
@@ -102,7 +103,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		progress = io.Discard
 	}
 
-	providers, err := newProviders(opts.pull, progress)
+	providers, err := newProviders(opts.pull, progress, errOut)
 	if err != nil {
 		return err
 	}
@@ -245,15 +246,21 @@ func sameFile(a, b string) bool {
 }
 
 // newProviders returns every provider a suite can use. Creating them makes no
-// network calls; the Ollama server is only contacted if a suite uses it.
-func newProviders(pull bool, log io.Writer) (provider.Registry, error) {
+// network calls; a server is only contacted if a suite uses it. Progress
+// goes to log; warnings, which are shown even with --quiet, to warn.
+func newProviders(pull bool, log, warn io.Writer) (provider.Registry, error) {
 	client, err := ollama.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	server, err := openai.FromEnv()
 	if err != nil {
 		return nil, err
 	}
 	return provider.Registry{
 		"mock":   &provider.Mock{},
 		"ollama": &provider.Ollama{Client: client, AutoPull: pull, Log: log},
+		"openai": &provider.OpenAI{Client: server, Warn: warn},
 	}, nil
 }
 

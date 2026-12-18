@@ -258,7 +258,7 @@ type lifecycleProvider struct {
 	generations int
 }
 
-func (p *lifecycleProvider) Prepare(_ context.Context, model string) (provider.ModelInfo, error) {
+func (p *lifecycleProvider) Prepare(_ context.Context, model string, _ map[string]any) (provider.ModelInfo, error) {
 	p.events = append(p.events, "prepare "+model)
 	if model == p.missing {
 		return provider.ModelInfo{}, errors.New("not installed")
@@ -330,6 +330,44 @@ func TestRunRecordsSampling(t *testing.T) {
 	want := map[string]Setting{"temperature": {Value: 0.7, From: "suite"}, "top_k": {Value: 64.0, From: "model"}}
 	if got := rep.Models[0].Sampling; !reflect.DeepEqual(got, want) {
 		t.Errorf("Sampling = %v, want %v", got, want)
+	}
+}
+
+// checking is a provider that can't send top_k.
+type checking struct {
+	provider.Mock
+	checks, prepares int
+}
+
+func (p *checking) Check(options map[string]any) error {
+	p.checks++
+	if _, ok := options["top_k"]; ok {
+		return errors.New("options.top_k: can't be sent")
+	}
+	return nil
+}
+
+func (p *checking) Prepare(context.Context, string, map[string]any) (provider.ModelInfo, error) {
+	p.prepares++
+	return provider.ModelInfo{}, nil
+}
+
+// A provider's Check runs once for all its models, when the suite is
+// checked, and a failure stops the run before any model is prepared.
+func TestCheckAsksProvidersOnce(t *testing.T) {
+	p := &checking{}
+	r := Runner{Providers: provider.Registry{"c": p, "mock": &provider.Mock{}}}
+	ok := mustParse(t, "name: s\nmodels: [c:a, c:b, mock:x]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	if err := r.Check(ok); err != nil || p.checks != 1 {
+		t.Errorf("Check = %v after %d checks, want nil after 1", err, p.checks)
+	}
+
+	bad := mustParse(t, "name: s\nmodels: [c:a, c:b]\noptions: {top_k: 20}\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	if err := r.Check(bad); err == nil || !strings.Contains(err.Error(), `model "c:a": options.top_k: can't be sent`) {
+		t.Errorf("Check error = %v", err)
+	}
+	if _, err := r.Run(context.Background(), bad); err == nil || p.prepares != 0 {
+		t.Errorf("Run error = %v after %d prepares, want an error before any", err, p.prepares)
 	}
 }
 

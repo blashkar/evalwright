@@ -274,7 +274,7 @@ const maxSeed = math.MaxUint32
 // checkSeed checks that every sample's seed (seed to seed+samples-1) is one
 // a model will actually use as given.
 func checkSeed(v any, samples int) error {
-	seed, ok := wholeNumber(v)
+	seed, ok := WholeNumber(v)
 	switch {
 	case !ok:
 		return fmt.Errorf("options.seed must be a whole number, got %v", v)
@@ -313,7 +313,7 @@ func (s *Suite) SampleSeed(n int) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	seed, _ := wholeNumber(v) // checked in validate
+	seed, _ := WholeNumber(v) // checked in validate
 	return seed + int64(n-1), true
 }
 
@@ -345,8 +345,8 @@ func (s *Suite) Warnings() []string {
 	return warns
 }
 
-// wholeNumber converts a YAML-decoded value to int64 if it is a whole number.
-func wholeNumber(v any) (int64, bool) {
+// WholeNumber converts a YAML-decoded value to int64 if it is a whole number.
+func WholeNumber(v any) (int64, bool) {
 	switch n := v.(type) {
 	case int:
 		return int64(n), true
