@@ -27,6 +27,13 @@ type Response struct {
 	// Truncated is set if the model stopped because it reached its token
 	// limit rather than finishing, so Text is cut off.
 	Truncated bool
+	// ServedModel and Backend are what the server said answered, for
+	// providers that report it per response: the model's ID, which can
+	// differ from the requested name, and the backend's fingerprint. They
+	// are not a digest or an engine version, which identify the model's
+	// content and the software for certain; they are only the server's
+	// word, so they are recorded separately.
+	ServedModel, Backend string
 	// Metrics are the provider's measurements of the request. Fields a
 	// provider can't measure are left at zero.
 	Metrics Metrics

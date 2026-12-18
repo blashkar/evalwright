@@ -1,0 +1,8 @@
+name: served
+models: [mock:echo]
+options: {temperature: 0.7, seed: 7}
+samples: 2
+prompt: "Capital of {{.country}}?"
+cases:
+  - {name: france, vars: {country: France}, assert: [{contains: France}]}
+  - {name: spain, vars: {country: Spain}, assert: [{contains: Madrid}]}

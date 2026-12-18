@@ -31,8 +31,14 @@ type ChatRequest struct {
 // Chunk is one event of a streamed chat completion. The last chunks carry
 // the finish reason and, if the server reports it, the token usage.
 type Chunk struct {
-	Choices []Choice `json:"choices"`
-	Usage   *Usage   `json:"usage"`
+	// Model is the ID of the model that answered, as the server names it.
+	// It can differ from the one requested, for example behind a router.
+	Model string `json:"model"`
+	// SystemFingerprint identifies the server's backend configuration, if
+	// the server reports it.
+	SystemFingerprint string   `json:"system_fingerprint"`
+	Choices           []Choice `json:"choices"`
+	Usage             *Usage   `json:"usage"`
 }
 
 // Choice is one choice of a Chunk; evalwright asks for one.

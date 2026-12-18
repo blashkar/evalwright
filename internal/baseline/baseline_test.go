@@ -1,6 +1,7 @@
 package baseline
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -473,6 +474,100 @@ func TestDetectable(t *testing.T) {
 		ok, need := detectable(cases(tt.k, tt.n))
 		if ok != tt.ok || (!ok && need != tt.need) {
 			t.Errorf("%d cases × %d samples: detectable = %v, need %d; want %v, %d", tt.k, tt.n, ok, need, tt.ok, tt.need)
+		}
+	}
+}
+
+// withServed returns a copy of rep whose model m reported the given
+// served models and backends.
+func withServed(rep *runner.Report, served, backends []string) *runner.Report {
+	c := *rep
+	c.Models = []runner.ModelInfo{{Model: "m", ServedModels: served, Backends: backends}}
+	return &c
+}
+
+func TestCompareServedModelAndBackend(t *testing.T) {
+	rep := report(map[string]run{"m": {"a": 5, "b": 3}}, "m")
+	base := baselineOf(t, withServed(rep, []string{"model-v1"}, []string{"fp-1"}))
+
+	cmp := Compare(base, withServed(rep, []string{"model-v2"}, []string{"fp-2"}))
+	m := cmp.Models[0]
+	if !m.ServedModelChanged() || !slices.Equal(m.ServedModels, []string{"model-v2"}) || !slices.Equal(m.BaseServedModels, []string{"model-v1"}) {
+		t.Errorf("model result = %+v, want the served model change", m)
+	}
+	if len(m.Runtime) != 1 || m.Runtime[0] != (RuntimeChange{What: "backend", Now: "fp-2", Base: "fp-1"}) {
+		t.Errorf("runtime changes = %+v, want the backend", m.Runtime)
+	}
+	// Same answers, but a different model answered: not identical.
+	for _, c := range cmp.Cases {
+		if c.Status == Identical || !slices.Equal(c.Changes, []string{"served model", "backend"}) {
+			t.Errorf("%s: status %s, changes %v; want served model and backend", c.Case, c.Status, c.Changes)
+		}
+	}
+
+	// The same served model and backend change nothing.
+	if got := statuses(Compare(base, withServed(rep, []string{"model-v1"}, []string{"fp-1"}))); got["m/a"] != Identical {
+		t.Errorf("statuses = %v, want identical", got)
+	}
+}
+
+// servingEcho is the mock provider, answering with the prompt, from a
+// server that reports which model answered.
+type servingEcho struct{ provider.Mock }
+
+func (servingEcho) Prepare(context.Context, string, map[string]any) (provider.ModelInfo, error) {
+	return provider.ModelInfo{}, nil
+}
+
+func (p *servingEcho) Generate(ctx context.Context, req provider.Request) (provider.Response, error) {
+	resp, err := p.Mock.Generate(ctx, req)
+	resp.ServedModel, resp.Backend = "echo-1", "fp-1"
+	return resp, err
+}
+
+// A baseline saved before evalwright recorded served models and backends
+// still loads, and their absence isn't reported as a change: the cases
+// that repeated their answers are identical.
+func TestCompareBaselineFromBefore(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "baseline-before-served-models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := suite.Load(filepath.Join("testdata", "served.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner.Runner{Providers: provider.Registry{"mock": &servingEcho{}}}
+	rep, err := r.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Models[0].ServedModels; !slices.Equal(got, []string{"echo-1"}) {
+		t.Fatalf("served models = %v, want the run to record them", got)
+	}
+
+	cmp := Compare(base, rep)
+	if m := cmp.Models[0]; m.ServedModelChanged() || len(m.Runtime) != 0 || m.Reproduced != 2 {
+		t.Errorf("model result = %+v, want no changes and both cases reproduced", m)
+	}
+	for _, c := range cmp.Cases {
+		if c.Status != Identical {
+			t.Errorf("%s: %s with changes %v, want identical", c.Case, c.Status, c.Changes)
+		}
+	}
+}
+
+func TestShortList(t *testing.T) {
+	for _, tt := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"a", "b", "c"}, "a, b, c"},
+		{[]string{"a", "b", "c", "d", "e"}, "a, b, c, +2 more"},
+	} {
+		if got := ShortList(tt.in); got != tt.want {
+			t.Errorf("ShortList(%v) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

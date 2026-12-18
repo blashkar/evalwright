@@ -134,7 +134,7 @@ Models are named as the server lists them, for example `openai:tiny-model` or `o
 
 Before any case runs, evalwright sends each model a one-token request with the suite's options, so a wrong URL, key or model name, or an option the server rejects, fails the run at once (exit 2) with the server's message. The same request is sent again just before a model's cases, so on a server that loads models on demand the first case's latency doesn't include loading the model. The LOAD column can show near 0 for such servers, since the check before the run may already have loaded it. The check is limited by `--timeout`, like every request.
 
-What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. Nor do they report the model's build, the engine's version or where the model runs, so evalwright can't tell when those change; a baseline still checks whether answers repeat.
+What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. They do say which model answered, and some send a backend fingerprint; evalwright records both (see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)). They don't report the model's build, the engine's version or where the model runs, so when answers don't repeat, the report can't say why; a baseline still checks whether they repeat.
 
 ### Options
 
@@ -174,6 +174,10 @@ So a seed reproduces an answer only when the model build, the engine and the run
 | Context length | the context window it was loaded with | `131072` |
 | Parallel | `--parallel` | `1` |
 | Sampling | the suite's options, or the model's own defaults for those it doesn't set | `temperature 0.7 (suite)`, `top_k 20 (model)` |
+| Served model | OpenAI-compatible servers: the model ID each answer reports | `org/Model-7B-Instruct` |
+| Backend | OpenAI-compatible servers: the `system_fingerprint` each answer reports, if the server sends one | `b4000-1a2b3c4` |
+
+The served model and backend are what the server says, so they are kept apart from the model build and the engine, which evalwright looks up itself. For a server that names a model by its file path, evalwright keeps only the file name, so a baseline doesn't record local paths; serving the model under an alias (llama.cpp's `--alias`, vLLM's `--served-model-name`) gives a stable ID. If one model's answers name more than one served model, as an endpoint that routes requests between models can, the report flags the run as mixed: its results combine those models.
 
 It can't see everything: a different GPU of the same kind, the server's own settings (`OLLAMA_NUM_PARALLEL`, flash attention, KV-cache type) or other programs using the server at the same time. The baseline gate doesn't depend on any of this being complete, because it checks whether answers repeated rather than assuming they did; see [Catching regressions with a baseline](#catching-regressions-with-a-baseline).
 
@@ -300,7 +304,7 @@ evalwright run suite.yaml --samples 10 --save-baseline baseline.json   # once, a
 evalwright run suite.yaml --samples 10 --baseline baseline.json        # in CI: exit 1 only if results got worse
 ```
 
-A baseline stores, for every model and case, the pass count, the seeds, the model's digest, what ran it (engine, processor, context length, parallel; see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)), its median latency, and hashes of what the case sent and checked (system prompt, rendered prompt, options, assertions) and of the answers it got. It stores hashes, not text, so it is small and doesn't copy your prompts or answers. `--baseline` and `--save-baseline` can't be the same file, so a failing run can't overwrite the baseline it's judged against.
+A baseline stores, for every model and case, the pass count, the seeds, the model's digest, the served model and backend if the server reports them, what ran it (engine, processor, context length, parallel; see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)), its median latency, and hashes of what the case sent and checked (system prompt, rendered prompt, options, assertions) and of the answers it got. It stores hashes, not text, so it is small and doesn't copy your prompts or answers. `--baseline` and `--save-baseline` can't be the same file, so a failing run can't overwrite the baseline it's judged against.
 
 Each case gets one of these results:
 
@@ -312,7 +316,7 @@ Each case gets one of these results:
 | regressed / improved | It passes significantly less or more often: a one-sided Fisher's exact test, Holm-corrected across the cases that differ from the baseline, p < 0.05. |
 | new / removed | Only this run, or only the baseline, has the case. |
 
-The WHAT CHANGED column says what differs from the baseline: system prompt, prompt, options, checks, samples, model build, engine (the server's version) or runtime (processor, context length or parallel; the lines under the model's summary say which, and what they were). "answers only" means nothing evalwright records changed, but the model answered differently: something it can't see changed, such as the hardware, the server's settings or other programs using it at the same time.
+The WHAT CHANGED column says what differs from the baseline: system prompt, prompt, options, checks, samples, model build, served model, engine (the server's version), backend or runtime (processor, context length or parallel; the lines under the model's summary say which, and what they were). A baseline saved before evalwright recorded the served model or backend has neither, and that isn't counted as a change. "answers only" means nothing evalwright records changed, but the model answered differently: something it can't see changed, such as the hardware, the server's settings or other programs using it at the same time.
 
 **When the gate fails.** Exit code 1 if a case regressed, if a model's overall pass rate dropped (the paired difference's 95% interval is entirely below zero), or if the suite's `min_pass_rate` or `max_latency_increase` is broken. Otherwise, failures already in the baseline, new models and new cases never fail it; `min_pass_rate`, if set, applies to every model, new ones included. A suite the baseline has no results for, for example after a rename, is judged as if there were no baseline. Latency only fails the run when the suite sets `max_latency_increase`, because it depends on whatever else the machine is doing: the same unchanged run varied by 10–40% while another program was using Ollama.
 

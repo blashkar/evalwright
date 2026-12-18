@@ -66,6 +66,7 @@ func Table(w io.Writer, rep *runner.Report, gate *Gate) error {
 	if err := writeSampling(w, rep.Models); err != nil {
 		return err
 	}
+	writeMixed(w, rep.Models)
 	if gate != nil {
 		if err := writeBaseline(w, gate.Baseline); err != nil {
 			return err
@@ -120,12 +121,14 @@ func writeBaseline(w io.Writer, cmp *baseline.Comparison) error {
 		if m.BuildChanged() {
 			fmt.Fprintf(w, "    model build changed: %s, was %s\n", short(m.Digest), short(m.BaseDigest))
 		}
+		if m.ServedModelChanged() {
+			fmt.Fprintf(w, "    served model changed: %s, was %s\n", baseline.ShortList(m.ServedModels), baseline.ShortList(m.BaseServedModels))
+		}
 		for _, c := range m.Runtime {
 			fmt.Fprintf(w, "    %s changed: %s, was %s\n", c.What, c.Now, c.Base)
 		}
-		if n := m.Reproducible - m.Reproduced; n > 0 {
-			fmt.Fprintf(w, "    %d of %d cases gave different answers with the same inputs, seeds, model build and runtime, so they are tested too. A seed repeats an answer only if everything that computes it is the same: likely causes are --parallel above 1, other programs using the server, or a server change evalwright doesn't record, such as its hardware or settings.\n",
-				n, m.Reproducible)
+		if note := reproductionNote(m); note != "" {
+			fmt.Fprintf(w, "    %s\n", note)
 		}
 		if inc, ok := m.LatencyIncrease(); ok {
 			fmt.Fprintf(w, "    median latency %s, was %s (%+.0f%%)\n",
@@ -168,6 +171,27 @@ func writeBaseline(w io.Writer, cmp *baseline.Comparison) error {
 		fmt.Fprintf(w, "  The other %d gave the same answers as in the baseline.\n", identical)
 	}
 	return nil
+}
+
+// reproductionNote says how many cases didn't repeat their answers although
+// nothing evalwright records changed, or "" if they all did. It suggests
+// causes only where the provider reports what runs the model: for a server
+// that reports nothing, naming --parallel or the hardware would be a guess.
+func reproductionNote(m baseline.ModelResult) string {
+	n := m.Reproducible - m.Reproduced
+	if n == 0 {
+		return ""
+	}
+	same, why := "the same inputs and seeds",
+		"The server doesn't report what runs the model, such as its engine or hardware, so evalwright can't tell why."
+	if m.RuntimeReported {
+		same, why = "the same inputs, seeds, model build and runtime",
+			"A seed repeats an answer only if everything that computes it is the same: likely causes are --parallel above 1, other programs using the server, or a server change evalwright doesn't record, such as its hardware or settings."
+	}
+	if n == m.Reproducible {
+		return fmt.Sprintf("No case gave the same answers as in the baseline with %s, so every case is tested. %s", same, why)
+	}
+	return fmt.Sprintf("%d of %d cases gave different answers with %s, so they are tested too. %s", n, m.Reproducible, same, why)
 }
 
 func fraction(t stats.Tally, ok bool) string {
@@ -328,6 +352,18 @@ func writeSpeed(w io.Writer, summary []runner.ModelSummary) error {
 			tokensPerSecond(m.TokensPerSecond), loadTime(m))
 	}
 	return tw.Flush()
+}
+
+// writeMixed flags models whose answers the server said came from more
+// than one model, such as an endpoint that routes requests: their results
+// mix those models, and a comparison or a baseline describes the mix.
+func writeMixed(w io.Writer, models []runner.ModelInfo) {
+	for _, m := range models {
+		if len(m.ServedModels) > 1 {
+			fmt.Fprintf(w, "\n%s: mixed: the server said %d different models answered (%s), so these results mix them.\n",
+				m.Model, len(m.ServedModels), baseline.ShortList(m.ServedModels))
+		}
+	}
 }
 
 // writeSampling shows the sampling settings each model used and marks those

@@ -328,7 +328,9 @@ func fakeOpenAI(t *testing.T, key string) *int {
 			return
 		}
 		content, _ := json.Marshal(prompt)
-		fmt.Fprintf(w, "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\n", content)
+		// Like the llama.cpp server without --alias, report the model by
+		// the path of its file.
+		fmt.Fprintf(w, "data: {\"model\":\"/home/someone/models/m.gguf\",\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\n", content)
 		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
@@ -410,6 +412,28 @@ cases:
 		if strings.Contains(text, testKey) {
 			t.Errorf("%s contains the API key:\n%s", name, text)
 		}
+	}
+}
+
+// A server that names its model by a file path has only the file name
+// recorded: no user name or directory reaches the results or a baseline,
+// which users commit.
+func TestRunOpenAIServedModelPathNotRecorded(t *testing.T) {
+	fakeOpenAI(t, "")
+	dir := t.TempDir()
+	results, base := filepath.Join(dir, "results.json"), filepath.Join(dir, "base.json")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: Paris\ncases: [{assert: [{contains: Paris}]}]\n")
+	stdout, _, err := execute(t, "run", path, "-o", results, "--save-baseline", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"report": stdout, "results": readFile(t, results), "baseline": readFile(t, base)} {
+		if strings.Contains(text, "someone") || strings.Contains(text, "/models/") {
+			t.Errorf("%s records the model's path:\n%s", name, text)
+		}
+	}
+	if b := readFile(t, base); !strings.Contains(b, `"m.gguf"`) {
+		t.Errorf("baseline doesn't record the file name:\n%s", b)
 	}
 }
 

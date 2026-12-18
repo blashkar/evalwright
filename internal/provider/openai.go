@@ -85,8 +85,15 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 	var text strings.Builder
 	var m Metrics
 	truncated := false
+	var served, backend string
 	err := o.Client.Chat(ctx, openai.ChatRequest{Model: req.Model, Messages: msgs, Parameters: req.Options},
 		func(ch openai.Chunk) error {
+			if served == "" {
+				served = servedModelID(ch.Model)
+			}
+			if backend == "" {
+				backend = ch.SystemFingerprint
+			}
 			for _, c := range ch.Choices {
 				// A reasoning model's first tokens are its thinking, which
 				// also keeps the user waiting, so either counts.
@@ -110,7 +117,46 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return Response{Text: text.String(), Latency: time.Since(start), Truncated: truncated, Metrics: m}, nil
+	return Response{
+		Text: text.String(), Latency: time.Since(start), Truncated: truncated,
+		ServedModel: served, Backend: backend, Metrics: m,
+	}, nil
+}
+
+// servedModelID returns the model ID a server reported, reduced to its
+// file name if it is a filesystem path. Servers that load a model from a
+// file or folder, such as the llama.cpp server without --alias, report
+// its path, and the ID ends up in results and in baselines that users
+// commit, where a path would reveal a user name and directory layout.
+// The file name still tells one model from another. An ID that only
+// contains slashes, like org/Model-7B-Instruct, is a name, not a path.
+func servedModelID(id string) string {
+	if !looksLikePath(id) {
+		return id
+	}
+	// A folder may be named with a trailing separator: its name is the
+	// last part before it. A bare "/" names nothing, so nothing is recorded.
+	id = strings.TrimRight(id, `/\`)
+	return id[strings.LastIndexAny(id, `/\`)+1:]
+}
+
+// looksLikePath reports whether id is an absolute, home-relative or
+// relative filesystem path on Unix or Windows.
+func looksLikePath(id string) bool {
+	switch {
+	case strings.ContainsRune(id, '\\'),
+		strings.HasPrefix(id, "/"),
+		strings.HasPrefix(id, "~/"),
+		strings.HasPrefix(id, "./"),
+		strings.HasPrefix(id, "../"):
+		return true
+	}
+	// A drive path: C:/models or C:\models.
+	return len(id) >= 3 && isLetter(id[0]) && id[1] == ':' && id[2] == '/'
+}
+
+func isLetter(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
 // Prepare implements Preparer. It sends a one-token request with the

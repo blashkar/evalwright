@@ -120,6 +120,51 @@ func TestOpenAIGenerateFixtures(t *testing.T) {
 	}
 }
 
+// The server's model ID and backend fingerprint are recorded as it reports
+// them, and left empty when it doesn't.
+func TestOpenAIGenerateServedModel(t *testing.T) {
+	for _, tt := range []struct{ fixture, served, backend string }{
+		{"ollama-v1-stop.sse", "llama3.2:3b", "fp_ollama"},
+		{"llamacpp-stop.sse", "tiny-model", "b13449-0e66caddc"},
+		{"vllm-stop.sse", "example-org/example-model", ""},
+	} {
+		_, o := newOpenAI(t, "", fixture(t, tt.fixture))
+		resp, err := o.Generate(context.Background(), Request{Model: "requested-name", Prompt: "hi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ServedModel != tt.served || resp.Backend != tt.backend {
+			t.Errorf("%s: served %q, backend %q; want %q, %q", tt.fixture, resp.ServedModel, resp.Backend, tt.served, tt.backend)
+		}
+	}
+}
+
+// A served model ID that is a filesystem path keeps only its file name, so
+// no user name or directory reaches results or baselines; a name with
+// slashes is left alone.
+func TestServedModelID(t *testing.T) {
+	for in, want := range map[string]string{
+		"/Users/someone/models/qwen3-0.6b.gguf":  "qwen3-0.6b.gguf",
+		"/home/someone/models/Model-7B-Instruct": "Model-7B-Instruct",
+		"~/models/x.gguf":                        "x.gguf",
+		"./models/x.gguf":                        "x.gguf",
+		`C:\Users\someone\models\x.gguf`:         "x.gguf",
+		"C:/Users/someone/models/x.gguf":         "x.gguf",
+		`models\x.gguf`:                          "x.gguf",
+		"org/Model-7B-Instruct":                  "org/Model-7B-Instruct",
+		"llama3.2:3b":                            "llama3.2:3b",
+		"tiny-model":                             "tiny-model",
+		"/models/qwen-dir/":                      "qwen-dir",
+		`C:\models\qwen-dir\`:                    "qwen-dir",
+		"/":                                      "",
+		"":                                       "",
+	} {
+		if got := servedModelID(in); got != want {
+			t.Errorf("servedModelID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestOpenAIGenerateFails(t *testing.T) {
 	// A recorded stream cut off after its first few events, as when the
 	// connection drops part-way.
