@@ -203,6 +203,12 @@ func TestOptionsValidation(t *testing.T) {
 		{"{seed: -1}", "options.seed must be 0 or more, got -1"},
 		// Models use 32-bit seeds; larger ones would repeat smaller ones.
 		{"{seed: 4294967294}", "samples would use seeds 4294967294 to 4294967296"},
+		// One limit under two names: which one applies would depend on the provider.
+		{"{max_tokens: 10, num_predict: 20}", "options.max_tokens and options.num_predict set the same token limit"},
+		{"{max_tokens: 10, max_completion_tokens: 10}", "options.max_tokens and options.max_completion_tokens set the same token limit"},
+		{"{max_completion_tokens: 10, num_predict: 10}", "options.max_completion_tokens and options.num_predict set the same token limit"},
+		{"{stop: 5}", "options.stop must be a string or a list of strings, got 5"},
+		{"{stop: [a, 1]}", "options.stop must be a string or a list of strings"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.options, func(t *testing.T) {
@@ -212,6 +218,21 @@ func TestOptionsValidation(t *testing.T) {
 				t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestOptionsValid(t *testing.T) {
+	for _, options := range []string{
+		"{max_tokens: 10}",
+		"{max_completion_tokens: 10}",
+		"{num_predict: 10, num_ctx: 4096, top_k: 20}", // Ollama's own names, as before
+		`{stop: "\n"}`,
+		"{stop: [END, STOP]}",
+	} {
+		src := "name: x\nmodels: [m:a]\nprompt: p\noptions: " + options + "\ncases: [{assert: [{contains: a}]}]\n"
+		if _, err := Parse(strings.NewReader(src), "test.yaml"); err != nil {
+			t.Errorf("%s: %v", options, err)
+		}
 	}
 }
 

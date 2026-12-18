@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -250,6 +251,54 @@ func TestOllamaWarm(t *testing.T) {
 	}
 	if got, _ := loads[0]["options"].(map[string]any); got["num_ctx"] != float64(8192) {
 		t.Errorf("load options = %v, want num_ctx 8192", loads[0]["options"])
+	}
+}
+
+func TestOllamaOptions(t *testing.T) {
+	tests := []struct {
+		name     string
+		in, want map[string]any
+	}{
+		{"native names unchanged", map[string]any{"num_predict": 5, "top_k": 20}, map[string]any{"num_predict": 5, "top_k": 20}},
+		{"max_tokens", map[string]any{"max_tokens": 5, "temperature": 0.7}, map[string]any{"num_predict": 5, "temperature": 0.7}},
+		{"max_completion_tokens", map[string]any{"max_completion_tokens": 5}, map[string]any{"num_predict": 5}},
+		// Ollama rejects a plain string: "option \"stop\" must be of type array".
+		{"stop string", map[string]any{"stop": "END"}, map[string]any{"stop": []string{"END"}}},
+		{"stop list unchanged", map[string]any{"stop": []any{"A", "B"}}, map[string]any{"stop": []any{"A", "B"}}},
+		{"none", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := maps.Clone(tt.in)
+			if got := ollamaOptions(tt.in); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("ollamaOptions(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+			// Concurrent requests share the suite's options, so they must not change.
+			if !reflect.DeepEqual(tt.in, in) {
+				t.Errorf("input changed to %v", tt.in)
+			}
+		})
+	}
+}
+
+// The shared names reach Ollama under its own names, in requests and when
+// the model is loaded: a load with different options would reload it.
+func TestOllamaSendsSharedSettings(t *testing.T) {
+	fake, client := newFakeOllama(t, "m")
+	o := &Ollama{Client: client}
+	opts := map[string]any{"max_tokens": 64, "stop": "END"}
+	if _, err := o.Warm(context.Background(), "m", opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi", Options: opts}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"num_predict": float64(64), "stop": []any{"END"}}
+	if got := fake.loaded()[0]["options"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("load options = %v, want %v", got, want)
+	}
+	if got := fake.chat(0)["options"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("chat options = %v, want %v", got, want)
 	}
 }
 

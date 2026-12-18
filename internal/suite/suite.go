@@ -218,7 +218,53 @@ func (s *Suite) validate() error {
 			errs = append(errs, fmt.Errorf("options.temperature must be a number, got %v", v))
 		}
 	}
+	if err := checkTokenLimit(s.Options); err != nil {
+		errs = append(errs, err)
+	}
+	if v, ok := s.Options["stop"]; ok && !isStop(v) {
+		errs = append(errs, fmt.Errorf("options.stop must be a string or a list of strings, got %v", v))
+	}
 	return errors.Join(errs...)
+}
+
+// tokenLimitOptions are the names of the limit on an answer's length:
+// max_tokens, the name every provider accepts; max_completion_tokens, the
+// newer name some OpenAI-compatible endpoints require; and num_predict,
+// Ollama's own name.
+var tokenLimitOptions = []string{"max_tokens", "max_completion_tokens", "num_predict"}
+
+// checkTokenLimit rejects options that set the token limit under more than
+// one name: they would disagree about which one applies, and the answer
+// would depend on which name the provider happens to honour.
+func checkTokenLimit(options map[string]any) error {
+	var set []string
+	for _, name := range tokenLimitOptions {
+		if _, ok := options[name]; ok {
+			set = append(set, "options."+name)
+		}
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("%s set the same token limit; set only one (max_tokens works with every provider)", strings.Join(set, " and "))
+	}
+	return nil
+}
+
+// isStop reports whether v is a valid stop setting: a string or a list of
+// strings, which providers convert to the form their server expects.
+// Anything else would only fail once the first request was sent.
+func isStop(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return true
+	case []any:
+		for _, s := range v {
+			if _, ok := s.(string); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // maxSeed is the largest seed a model can use: llama.cpp keeps only the

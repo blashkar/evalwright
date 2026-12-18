@@ -118,6 +118,20 @@ More in [`examples/`](examples). `evalwright models` lists your installed models
 
 Before running anything, evalwright checks that every model is installed. `--pull` downloads missing ones instead of failing. Each model is then loaded once, with the suite's options, before its cases run, so load time isn't counted as the first case's latency. (Some options, like `num_ctx`, change how a model is loaded; warming up without them would make Ollama load the model again on the first case.)
 
+### Options
+
+`options` are passed to every model. A few have a shared name that every provider understands, and that evalwright translates where a provider names it differently:
+
+| Shared name | Sent to Ollama as |
+|---|---|
+| `temperature`, `top_p`, `seed` | the same names |
+| `max_tokens`, the longest answer in tokens (or `max_completion_tokens`, the same limit) | `num_predict` |
+| `stop`, a string or a list of strings | a list of strings |
+
+Any other option is sent to Ollama as written, so Ollama's own names, like `num_predict`, `num_ctx` and `top_k`, work as before. Setting the token limit under more than one name, for example `max_tokens` and `num_predict`, is an error. So is a `stop` that isn't a string or a list of strings.
+
+Ollama used to ignore `max_tokens` and `max_completion_tokens`, so a suite that set one of them now gets that limit, and its answers can change. Its fingerprints don't change, since they hash the options as written. Compared with a baseline saved before, it shows the changed cases as "answers only".
+
 ### Samples and seeds
 
 LLM output varies, so `samples: N` runs each case N times and reports a pass rate. For that to mean anything, the samples have to be able to differ:
