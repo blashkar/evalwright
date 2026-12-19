@@ -408,7 +408,7 @@ func TestFailures(t *testing.T) {
 				t.Fatalf("failures = %q, want %d matching %q", got, len(tt.want), tt.want)
 			}
 			for i, w := range tt.want {
-				if !strings.Contains(got[i], w) {
+				if !strings.Contains(got[i].Message, w) {
 					t.Errorf("failure %d = %q, want it to contain %q", i, got[i], w)
 				}
 			}
@@ -426,7 +426,7 @@ func TestFailuresOverallDrop(t *testing.T) {
 	base := baselineOf(t, report(map[string]run{"m": before}, "m"))
 	now := report(map[string]run{"m": after}, "m")
 	got := Failures(now, &suite.Suite{}, Compare(base, now))
-	if len(got) != 1 || !strings.Contains(got[0], "m passes less often than in the baseline: -40 points") {
+	if len(got) != 1 || got[0].Model != "m" || got[0].Case != "" || !strings.Contains(got[0].Message, "m passes less often than in the baseline: -40 points") {
 		t.Errorf("failures = %q", got)
 	}
 }
@@ -443,7 +443,7 @@ func TestFailuresLatency(t *testing.T) {
 		t.Errorf("without max_latency_increase, latency never fails: %q", got)
 	}
 	got := Failures(now, &suite.Suite{MaxLatencyIncrease: &limit}, cmp)
-	if len(got) != 1 || !strings.Contains(got[0], "m median latency is 130ms, 30% slower than the baseline's 100ms (max_latency_increase 20%)") {
+	if len(got) != 1 || got[0].Model != "m" || got[0].Case != "" || !strings.Contains(got[0].Message, "m median latency is 130ms, 30% slower than the baseline's 100ms (max_latency_increase 20%)") {
 		t.Errorf("failures = %q", got)
 	}
 }

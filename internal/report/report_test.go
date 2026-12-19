@@ -331,7 +331,7 @@ func TestTableBaseline(t *testing.T) {
 			},
 			RemovedModels: []string{"old"},
 		},
-		Failures: []string{"a regressed on c2: 0/5, was 5/5 (p = 0.012)"},
+		Failures: []baseline.Failure{{Model: "a", Case: "c2", Message: "a regressed on c2: 0/5, was 5/5 (p = 0.012)"}},
 	}
 	var buf bytes.Buffer
 	if err := Table(&buf, rep, gate); err != nil {

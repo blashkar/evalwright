@@ -25,7 +25,7 @@ const maxOutputExcerpt = 200
 type Gate struct {
 	Baseline *baseline.Comparison
 	// Failures are the reasons the run fails; none means it passes.
-	Failures []string
+	Failures []baseline.Failure
 }
 
 // Table writes a results table, the details of every failure, pass counts
