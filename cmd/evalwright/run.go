@@ -23,6 +23,7 @@ import (
 
 type runOptions struct {
 	outPath  string
+	junit    string
 	parallel int
 	timeout  time.Duration
 	pull     bool
@@ -58,6 +59,7 @@ func newRunCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVarP(&opts.outPath, "output", "o", "", "also write results as JSON to this file")
+	f.StringVar(&opts.junit, "junit", "", "also write results as JUnit XML to this file, for CI test reports")
 	f.IntVarP(&opts.parallel, "parallel", "p", 1, "requests to run at once per model; match OLLAMA_NUM_PARALLEL")
 	f.DurationVar(&opts.timeout, "timeout", 5*time.Minute, "time limit for each model request and model load (0 for none)")
 	f.BoolVar(&opts.pull, "pull", false, "download models that aren't installed")
@@ -86,6 +88,9 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		if fi, err := os.Stat(filepath.Dir(opts.saveBaseline)); err != nil || !fi.IsDir() {
 			return fmt.Errorf("--save-baseline: folder %s doesn't exist", filepath.Dir(opts.saveBaseline))
 		}
+	}
+	if err := checkJUnitPath(opts); err != nil {
+		return err
 	}
 	var base *baseline.File
 	if opts.baseline != "" {
@@ -162,6 +167,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	}
 
 	var reports []*runner.Report
+	var runs []report.SuiteRun // for --junit
 	failed := false
 	var runErr error
 	for i, s := range suites {
@@ -170,12 +176,13 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		}
 		var rep *runner.Report
 		rep, runErr = r.Run(ctx, s)
+		gate := &report.Gate{}
 		if rep != nil {
-			gate := &report.Gate{}
 			if base != nil {
 				gate.Baseline = baseline.Compare(base, rep)
 			}
 			gate.Failures = baseline.Failures(rep, s, gate.Baseline)
+			gate.EveryCase = baseline.EveryCaseMustPass(s, gate.Baseline)
 			// Print partial results even if the run was interrupted.
 			fmt.Fprintln(progress)
 			if err := report.Table(out, rep, gate); err != nil {
@@ -184,16 +191,27 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 			reports = append(reports, rep)
 			failed = failed || len(gate.Failures) > 0
 		}
+		run := report.SuiteRun{Suite: s.Name, Report: rep, Gate: gate}
+		if runErr != nil {
+			run.Stopped, run.Detail = whyStopped(runErr, suites[i+1:])
+		}
+		runs = append(runs, run)
 		if runErr != nil {
 			break
 		}
 	}
 
 	// Save results even after Ctrl-C: a partial run can take a long time to repeat.
+	// One file that can't be written doesn't cost the user the other.
+	var writeErrs []error
 	if opts.outPath != "" && len(reports) > 0 {
-		if err := writeJSON(opts.outPath, reports); err != nil {
-			return errors.Join(runErr, err)
-		}
+		writeErrs = append(writeErrs, writeFile(opts.outPath, func(w io.Writer) error { return report.JSON(w, reports) }))
+	}
+	if opts.junit != "" {
+		writeErrs = append(writeErrs, writeFile(opts.junit, func(w io.Writer) error { return report.JUnit(w, runs) }))
+	}
+	if err := errors.Join(writeErrs...); err != nil {
+		return errors.Join(runErr, err)
 	}
 	if runErr != nil {
 		return runErr
@@ -266,12 +284,49 @@ func newProviders(pull bool, timeout time.Duration, log, warn io.Writer) (provid
 	}, nil
 }
 
-func writeJSON(path string, reports []*runner.Report) (err error) {
+// checkJUnitPath finds a --junit path that can't work before a run that may
+// take an hour, rather than after it.
+func checkJUnitPath(opts runOptions) error {
+	if opts.junit == "" {
+		return nil
+	}
+	for _, other := range []struct{ flag, path string }{
+		{"--output", opts.outPath}, {"--baseline", opts.baseline}, {"--save-baseline", opts.saveBaseline},
+	} {
+		if sameFile(opts.junit, other.path) {
+			return fmt.Errorf("--junit and %s name the same file", other.flag)
+		}
+	}
+	if fi, err := os.Stat(filepath.Dir(opts.junit)); err != nil || !fi.IsDir() {
+		return fmt.Errorf("--junit: folder %s doesn't exist", filepath.Dir(opts.junit))
+	}
+	return nil
+}
+
+// whyStopped explains, for --junit, an error that ended the run, and names
+// the suites that didn't run because of it.
+func whyStopped(err error, notRun []*suite.Suite) (message, detail string) {
+	message, detail = "the suite could not run", err.Error()
+	if errors.Is(err, context.Canceled) {
+		message, detail = "the run was interrupted", ""
+	}
+	if len(notRun) > 0 {
+		names := make([]string, len(notRun))
+		for i, s := range notRun {
+			names[i] = s.Name
+		}
+		message += "; suites not run: " + strings.Join(names, ", ")
+	}
+	return message, detail
+}
+
+// writeFile creates the file at path and fills it with write.
+func writeFile(path string, write func(io.Writer) error) (err error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	// Close can report a failed write (e.g. disk full), so don't drop its error.
 	defer func() { err = errors.Join(err, f.Close()) }()
-	return report.JSON(f, reports)
+	return write(f)
 }

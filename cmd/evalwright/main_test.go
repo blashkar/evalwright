@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -188,6 +189,144 @@ func TestRunChecksEverySuiteBeforeRunningAny(t *testing.T) {
 	}
 }
 
+// junitFile is what the tests read back from a --junit file.
+type junitFile struct {
+	Failures int `xml:"failures,attr"`
+	Errors   int `xml:"errors,attr"`
+	Suites   []struct {
+		Name  string `xml:"name,attr"`
+		Cases []struct {
+			Name  string `xml:"name,attr"`
+			Error struct {
+				Message string `xml:"message,attr"`
+			} `xml:"error"`
+		} `xml:"testcase"`
+	} `xml:"testsuite"`
+}
+
+func readJUnit(t *testing.T, path string) junitFile {
+	t.Helper()
+	var out junitFile
+	if err := xml.Unmarshal([]byte(readFile(t, path)), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// The JUnit file is red exactly when the suites' outcome makes evalwright
+// exit non-zero, whichever rule decides it.
+func TestRunJUnitAgreesWithExitCode(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	// src returns a suite with one failing case, and ten more of which the
+	// first broken fail.
+	src := func(name string, broken int, rules string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "name: %s\nmodels: [mock:a, mock:b]\nprompt: \"{{.q}}\"\n%s\ncases:\n", name, rules)
+		b.WriteString("  - {name: known, vars: {q: x}, assert: [{contains: good}]}\n")
+		for i := range 10 {
+			q := "good"
+			if i < broken {
+				q = "bad"
+			}
+			fmt.Fprintf(&b, "  - {name: c%d, vars: {q: %s}, assert: [{contains: good}]}\n", i, q)
+		}
+		return b.String()
+	}
+	if _, _, err := execute(t, "run", writeSuite(t, src("s", 0, "samples: 6")), "-q", "--save-baseline", base); !errors.Is(err, errSuiteFailed) {
+		t.Fatal(err)
+	}
+	passing := "name: p\nmodels: [mock:a]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
+
+	for _, tt := range []struct {
+		name     string
+		suite    string
+		baseline bool
+		wantRed  int
+	}{
+		{"every case passes", passing, false, 0},
+		{"cases fail", src("s", 0, ""), false, 2},
+		{"min_pass_rate met", src("s", 0, "min_pass_rate: 80%"), false, 0},
+		{"min_pass_rate broken", src("s", 5, "min_pass_rate: 80%"), false, 2},
+		{"known failure", src("s", 0, "samples: 6"), true, 0},
+		{"regression", src("s", 1, "samples: 6"), true, 2},
+		{"overall drop, no single case", src("s", 7, "samples: 1"), true, 2},
+		{"known failure, min_pass_rate broken", src("s", 0, "samples: 6\nmin_pass_rate: 95%"), true, 2},
+		{"suite missing from the baseline", src("renamed", 0, ""), true, 2},
+		{"missing from the baseline, min_pass_rate met", src("renamed", 0, "min_pass_rate: 80%"), true, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			junit := filepath.Join(t.TempDir(), "junit.xml")
+			args := []string{"run", writeSuite(t, tt.suite), "-q", "--junit", junit}
+			if tt.baseline {
+				args = append(args, "--baseline", base)
+			}
+			stdout, _, err := execute(t, args...)
+			if err != nil && !errors.Is(err, errSuiteFailed) {
+				t.Fatal(err)
+			}
+			got := readJUnit(t, junit)
+			if red := got.Failures + got.Errors; red != tt.wantRed || (red > 0) != (err != nil) {
+				t.Errorf("%d red test cases, want %d; err = %v\n%s\n%s", red, tt.wantRed, err, readFile(t, junit), stdout)
+			}
+		})
+	}
+}
+
+// When a suite can't start, the suites before it have passed: the file must
+// still be red, and name the suites that never ran.
+func TestRunJUnitSuiteThatCannotStart(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", down.URL+"/v1")
+	suite := "name: %s\nmodels: [%s]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
+	junit := filepath.Join(t.TempDir(), "junit.xml")
+	_, _, err := execute(t, "run", "-q", "--junit", junit,
+		writeSuite(t, fmt.Sprintf(suite, "first", "mock:a")),
+		writeSuite(t, fmt.Sprintf(suite, "second", "openai:m")),
+		writeSuite(t, fmt.Sprintf(suite, "third", "mock:a")))
+	if err == nil || errors.Is(err, errSuiteFailed) {
+		t.Fatalf("err = %v, want one that exits with 2", err)
+	}
+	got := readJUnit(t, junit)
+	if got.Errors != 1 || len(got.Suites) != 2 || got.Suites[1].Name != "second" ||
+		got.Suites[1].Cases[0].Error.Message != "the suite could not run; suites not run: third" {
+		t.Errorf("junit = %+v", got)
+	}
+}
+
+// A path that can't be written doesn't cost the user the other file.
+func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
+	dir := t.TempDir()
+	junit := filepath.Join(dir, "junit.xml")
+	_, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--junit", junit, "-o", filepath.Join(dir, "nope", "r.json"))
+	if err == nil || errors.Is(err, errSuiteFailed) {
+		t.Errorf("err = %v, want the failed write", err)
+	}
+	if got := readJUnit(t, junit); len(got.Suites) == 0 || got.Failures+got.Errors != 0 {
+		t.Errorf("junit = %+v, want the suites' passing results", got)
+	}
+}
+
+func TestRunJUnitBadPaths(t *testing.T) {
+	dir := t.TempDir()
+	same := filepath.Join(dir, "same")
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder"},
+		{[]string{"--junit", same, "-o", same}, "--junit and --output name the same file"},
+		{[]string{"--junit", same, "--baseline", same}, "--junit and --baseline name the same file"},
+		{[]string{"--junit", same, "--save-baseline", same}, "--junit and --save-baseline name the same file"},
+	} {
+		_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml"}, tt.args...)...)
+		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(stderr, "▶") {
+			t.Errorf("%v: err = %v, want %q before anything runs", tt.args, err, tt.want)
+		}
+	}
+}
+
 func TestRunInterruptedStillWritesResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -221,8 +360,9 @@ func TestRunInterruptedStillWritesResults(t *testing.T) {
 	t.Setenv("OLLAMA_HOST", srv.URL)
 
 	path := writeSuite(t, "name: x\nmodels: [ollama:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}, {assert: [{contains: hi}]}]\n")
-	resultsPath := filepath.Join(t.TempDir(), "results.json")
-	_, _, err := executeContext(ctx, t, "run", path, "-o", resultsPath)
+	next := writeSuite(t, "name: next\nmodels: [mock:a]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	resultsPath, junit := filepath.Join(t.TempDir(), "results.json"), filepath.Join(t.TempDir(), "junit.xml")
+	_, _, err := executeContext(ctx, t, "run", path, next, "-o", resultsPath, "--junit", junit)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -237,6 +377,11 @@ func TestRunInterruptedStillWritesResults(t *testing.T) {
 	}
 	if len(reps) != 1 || !reps[0].Interrupted || len(reps[0].Results) != 1 || !reps[0].Results[0].Pass {
 		t.Errorf("saved results = %s, want 1 interrupted report with the 1 finished case", b)
+	}
+	j := readJUnit(t, junit)
+	if j.Errors != 1 || len(j.Suites) != 1 || len(j.Suites[0].Cases) != 2 ||
+		j.Suites[0].Cases[1].Error.Message != "the run was interrupted; suites not run: next" {
+		t.Errorf("junit = %+v, want the finished case and the interruption", j)
 	}
 }
 
@@ -391,12 +536,12 @@ func TestRunOpenAITimeoutBeforeRun(t *testing.T) {
 }
 
 // The API key appears nowhere evalwright writes, even when the server
-// repeats it in an error: not the report, progress, warnings, -o results
-// or the baseline.
+// repeats it in an error: not the report, progress, warnings, -o results,
+// the JUnit file or the baseline.
 func TestRunOpenAINeverShowsKey(t *testing.T) {
 	fakeOpenAI(t, testKey)
 	dir := t.TempDir()
-	results, base := filepath.Join(dir, "results.json"), filepath.Join(dir, "base.json")
+	results, base, junit := filepath.Join(dir, "results.json"), filepath.Join(dir, "base.json"), filepath.Join(dir, "junit.xml")
 	path := writeSuite(t, `name: x
 models: [openai:m]
 prompt: "{{.q}}"
@@ -404,11 +549,11 @@ cases:
   - {name: ok, vars: {q: Paris}, assert: [{contains: Paris}]}
   - {name: broken, vars: {q: please fail}, assert: [{contains: Paris}]}
 `)
-	stdout, stderr, err := execute(t, "run", path, "-o", results, "--save-baseline", base)
-	if !errors.Is(err, errSuiteFailed) || !strings.Contains(stdout, "[redacted]") {
+	stdout, stderr, err := execute(t, "run", path, "-o", results, "--save-baseline", base, "--junit", junit)
+	if !errors.Is(err, errSuiteFailed) || !strings.Contains(stdout, "[redacted]") || !strings.Contains(readFile(t, junit), "[redacted]") {
 		t.Fatalf("err = %v, want a failed run whose error shows the redacted key\n%s", err, stdout)
 	}
-	for name, text := range map[string]string{"stdout": stdout, "stderr": stderr, "results": readFile(t, results), "baseline": readFile(t, base)} {
+	for name, text := range map[string]string{"stdout": stdout, "stderr": stderr, "results": readFile(t, results), "baseline": readFile(t, base), "junit": readFile(t, junit)} {
 		if strings.Contains(text, testKey) {
 			t.Errorf("%s contains the API key:\n%s", name, text)
 		}

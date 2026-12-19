@@ -359,6 +359,13 @@ func tally(c Case) stats.Tally {
 	return stats.Tally{Passed: c.Passed, Total: c.Total}
 }
 
+// EveryCaseMustPass reports whether the rule for the suite is that every
+// case passes. Otherwise a baseline or min_pass_rate decides, and a failing
+// case doesn't fail the run by itself.
+func EveryCaseMustPass(s *suite.Suite, cmp *Comparison) bool {
+	return s.MinPassRate == nil && (cmp == nil || cmp.Missing)
+}
+
 // Failure is one reason a run fails.
 type Failure struct {
 	// Model and Case are what the reason is about. Case is empty if it is
@@ -400,7 +407,7 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []Failure {
 	}
 
 	if cmp == nil || cmp.Missing {
-		if s.MinPassRate == nil {
+		if EveryCaseMustPass(s, cmp) {
 			var failed, total int
 			for _, m := range summary {
 				failed, total = failed+m.Total-m.Passed, total+m.Total
