@@ -223,12 +223,13 @@ func ParseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 	if v == "" {
 		return 0, false
 	}
-	secs, err := strconv.ParseUint(v, 10, 64)
-	switch {
-	case errors.Is(err, strconv.ErrRange), err == nil && secs > uint64(maxRetryAfter/time.Second):
-		return maxRetryAfter, true
-	case err == nil:
-		return time.Duration(secs) * time.Second, true
+	// Out of range, ParseInt returns the nearest int64, which is capped too.
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		if secs < 0 {
+			return 0, false
+		}
+		return time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second, true
 	}
 	t, err := http.ParseTime(v)
 	if err != nil {
