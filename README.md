@@ -136,7 +136,7 @@ Before any case runs, evalwright sends each model a one-token request with the s
 
 A request the server turns away before answering, with HTTP 429 (too many requests) or a 5xx error other than 501, is retried, up to 5 attempts in all. evalwright waits as long as the server's `Retry-After` asks, or else up to 1, 2, 4 and 8 seconds, with some randomness so parallel requests don't retry in step. All attempts share one `--timeout`: a wait that would pass it fails the request at once. The check before the run and the warm-up are retried the same way; if the warm-up is turned away, the LOAD column includes the time spent waiting to retry it. An answer that breaks off part-way isn't retried. Latency and time to first token are those of the attempt that answered, the RETRIED column counts the requests that needed more than one, and the `-o` JSON records each one's `attempts`. Requests to Ollama's own API aren't retried.
 
-What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. They do say which model answered, and some send a backend fingerprint; evalwright records both (see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)). They don't report the model's build, the engine's version or where the model runs, so when answers don't repeat, the report can't say why; a baseline still checks whether they repeat.
+What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. They do say which model answered, and some send a backend fingerprint; evalwright records both (see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)). They don't report the model's build, the engine's version or where the model runs, so when answers don't repeat, the report can't say why; a baseline still checks whether they repeat. For a hosted endpoint, see [Gating an endpoint whose answers don't repeat](#gating-an-endpoint-whose-answers-dont-repeat).
 
 ### Options
 
@@ -340,6 +340,46 @@ The WHAT CHANGED column says what differs from the baseline: system prompt, prom
 | Every case 20 points worse | 89% | 99.5% | 100% |
 
 False alarms stay well under the 5% significance level, since Fisher's exact test errs on the cautious side. A case that breaks completely is caught every time from 10 samples. A moderate drop in one case is the gate's blind spot: it is hard to tell from noise without many more samples. The test runs in CI and fails if these rates drift outside set bounds, so a change to the statistics that makes the gate noisier or weaker is caught.
+
+### Gating an endpoint whose answers don't repeat
+
+A hosted endpoint often gives different answers to the same request, even with a seed, and the model or the servers behind it can change at any time. Compared with a baseline saved last month, its own drift since then is mixed with the effect of your change. So don't commit a baseline for such an endpoint. Run both versions in the same CI job: save a baseline from the version you're merging into, then compare the changed version with it right away. Both then see the same endpoint minutes apart.
+
+For GitHub Actions, with a suite in `evals/support.yaml`:
+
+```yaml
+name: evals
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  gate:
+    # Pull requests from forks don't get the key, so skip them.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the pull request merged into its base, and that base
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: go install github.com/blashkar/evalwright/cmd/evalwright@latest
+      - name: Compare with the base version
+        env:
+          EVALWRIGHT_OPENAI_BASE_URL: https://llm.example.com/v1
+          EVALWRIGHT_OPENAI_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          git worktree add ../base HEAD^1
+          # Exit 1 only means that some cases already fail in the base version.
+          evalwright run ../base/evals/support.yaml --samples 10 --save-baseline ../base.json || [ $? -eq 1 ]
+          evalwright run evals/support.yaml --samples 10 --baseline ../base.json
+```
+
+- **Keep the order: base first, changed version second.** The gate judges the second run. Swapped, a regression would be reported as an improvement, and the job would pass.
+- **Use enough samples.** When no answer repeats, every case is tested. For the gate to be able to flag one case that goes from passing every sample to failing every one, it takes 5 samples with up to 12 cases, and 6 with 13 to 46. A smaller drop takes more; 10 is a good default, as in the table above.
+- **Don't set `max_latency_increase`.** A remote endpoint's latency depends on the network and on everyone else using it. A proxy or gateway in front of the model also adds to latency and to time to first token, so neither measures the model alone.
+- **Keep the key away from code you haven't reviewed.** GitHub doesn't pass secrets to `pull_request` workflows from forks, which is why the job skips them. Don't switch to `pull_request_target` to get around that: it has access to secrets, and a job that then checks out and runs a fork's code can leak them.
 
 ### Example: removing a fact from the system prompt
 
