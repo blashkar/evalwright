@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -208,18 +209,25 @@ func (c *Client) readError(resp *http.Response) error {
 	return &APIError{StatusCode: resp.StatusCode, Message: c.redact(msg), RetryAfter: resp.Header.Get("Retry-After")}
 }
 
+// maxRetryAfter is the longest whole number of seconds a Duration holds,
+// about 292 years.
+const maxRetryAfter = math.MaxInt64 / time.Second * time.Second
+
 // ParseRetryAfter returns how long a Retry-After header asks to wait, as
 // of now. The header is a number of seconds or an HTTP date. It returns
-// false if v is empty or neither; a date in the past means no wait.
+// false if v is empty or neither; a date in the past means no wait, and a
+// number too large for a Duration means maxRetryAfter: wrapping around
+// would turn a request to stay away into an immediate retry.
 func ParseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs < 0 {
-			return 0, false
-		}
+	secs, err := strconv.ParseUint(v, 10, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange), err == nil && secs > uint64(maxRetryAfter/time.Second):
+		return maxRetryAfter, true
+	case err == nil:
 		return time.Duration(secs) * time.Second, true
 	}
 	t, err := http.ParseTime(v)

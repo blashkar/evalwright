@@ -255,6 +255,10 @@ func TestParseRetryAfter(t *testing.T) {
 		{"Sat, 19 Dec 2026 12:00:30 GMT", 30 * time.Second, true},
 		{"Sat, 19 Dec 2026 11:59:00 GMT", 0, true}, // already past: no wait
 		{"soon", 0, false},
+		// Too long for a Duration, and too long for an integer.
+		{"9300000000", maxRetryAfter, true},
+		{"99999999999999999999999", maxRetryAfter, true},
+		{"-99999999999999999999999", 0, false},
 	}
 	for _, tt := range tests {
 		got, ok := ParseRetryAfter(tt.in, now)

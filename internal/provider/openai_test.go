@@ -472,17 +472,26 @@ func TestOpenAIRetryGivesUp(t *testing.T) {
 }
 
 // A wait that would outlast the request's time limit fails at once, and
-// says so, rather than ending in a timeout later.
+// says so, rather than ending in a timeout later. That includes one too
+// long for a Duration, which must not wrap around to an immediate retry.
 func TestOpenAIRetryPastDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	s, o, waits := newRetrying(t, refuse(http.StatusTooManyRequests, "30"))
-	_, err := o.Generate(ctx, Request{Model: "m", Prompt: "hi"})
-	if err == nil || !strings.Contains(err.Error(), "the server asked to retry after 30s, past the time limit") {
-		t.Errorf("error = %v", err)
-	}
-	if s.count() != 1 || len(*waits) != 0 {
-		t.Errorf("%d requests, waits %v; want no retry", s.count(), *waits)
+	for retryAfter, want := range map[string]string{
+		"30":                      "the server asked to retry after 30s, past the time limit",
+		"9300000000":              "past the time limit",
+		"99999999999999999999999": "past the time limit",
+		// A date's wait has a fraction of a second, which isn't shown.
+		time.Now().Add(time.Hour).UTC().Format(http.TimeFormat): "past the time limit",
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		s, o, waits := newRetrying(t, refuse(http.StatusTooManyRequests, retryAfter))
+		_, err := o.Generate(ctx, Request{Model: "m", Prompt: "hi"})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), ".") {
+			t.Errorf("Retry-After %s: error = %v, want %q in whole seconds", retryAfter, err, want)
+		}
+		if s.count() != 1 || len(*waits) != 0 {
+			t.Errorf("Retry-After %s: %d requests, waits %v; want no retry", retryAfter, s.count(), *waits)
+		}
 	}
 }
 

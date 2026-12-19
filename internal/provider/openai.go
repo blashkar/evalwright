@@ -170,7 +170,7 @@ func (o *OpenAI) retry(ctx context.Context, do func() error) (int, error) {
 		if deadline, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(deadline) {
 			// Waiting would only end in a timeout; say why instead.
 			if asked {
-				return attempt, fmt.Errorf("%w; the server asked to retry after %s, past the time limit", err, wait)
+				return attempt, fmt.Errorf("%w; the server asked to retry after %s, past the time limit", err, wait.Round(time.Second))
 			}
 			return attempt, fmt.Errorf("%w; no time left to retry", err)
 		}
