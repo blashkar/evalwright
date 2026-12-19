@@ -354,8 +354,10 @@ permissions:
   contents: read
 jobs:
   gate:
-    # Pull requests from forks don't get the key, so skip them.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Pull requests from forks and from Dependabot don't get the key, so skip them.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -364,6 +366,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      # Replace latest with a fixed version or commit, so that a new
+      # evalwright can't change the gate's result on its own.
       - run: go install github.com/blashkar/evalwright/cmd/evalwright@latest
       - name: Compare with the base version
         env:
@@ -377,9 +381,10 @@ jobs:
 ```
 
 - **Keep the order: base first, changed version second.** The gate judges the second run. Swapped, a regression would be reported as an improvement, and the job would pass.
+- **Merge the suite first, and add this job in a later pull request.** A pull request that adds, moves or renames the suite file fails, because the base version has no such file to compare with. That is deliberate: if the job skipped the comparison instead, moving the file would turn the gate off.
 - **Use enough samples.** When no answer repeats, every case is tested. For the gate to be able to flag one case that goes from passing every sample to failing every one, it takes 5 samples with up to 12 cases, and 6 with 13 to 46. A smaller drop takes more; 10 is a good default, as in the table above.
 - **Don't set `max_latency_increase`.** A remote endpoint's latency depends on the network and on everyone else using it. A proxy or gateway in front of the model also adds to latency and to time to first token, so neither measures the model alone.
-- **Keep the key away from code you haven't reviewed.** GitHub doesn't pass secrets to `pull_request` workflows from forks, which is why the job skips them. Don't switch to `pull_request_target` to get around that: it has access to secrets, and a job that then checks out and runs a fork's code can leak them.
+- **Keep the key away from code you haven't reviewed.** GitHub doesn't pass Actions secrets to `pull_request` workflows from forks or from Dependabot, which is why the job skips them. Don't switch to `pull_request_target` to get around that: it has access to secrets, and a job that then checks out and runs a fork's code can leak them.
 
 ### Example: removing a fact from the system prompt
 
