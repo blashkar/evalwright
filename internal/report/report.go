@@ -25,7 +25,10 @@ const maxOutputExcerpt = 200
 type Gate struct {
 	Baseline *baseline.Comparison
 	// Failures are the reasons the run fails; none means it passes.
-	Failures []string
+	Failures []baseline.Failure
+	// EveryCase is set if the rule is that every case must pass; see
+	// baseline.EveryCaseMustPass.
+	EveryCase bool
 }
 
 // Table writes a results table, the details of every failure, pass counts
@@ -489,20 +492,28 @@ func writeFailures(w io.Writer, rep *runner.Report) {
 			header = true
 		}
 		fmt.Fprintf(w, "\n  ✗ %s · %s · sample %d\n", r.Case, r.Model, r.Sample)
-		if r.Error != "" {
-			fmt.Fprintf(w, "      error: %s\n", r.Error)
-			continue
+		for _, line := range failureLines(r) {
+			fmt.Fprintf(w, "      %s\n", line)
 		}
-		for _, c := range r.Checks {
-			if !c.Pass {
-				fmt.Fprintf(w, "      %s: %s\n", c.Assertion, c.Detail)
-			}
-		}
-		if r.Truncated {
-			fmt.Fprintln(w, "      answer was cut off at the token limit (num_predict or the context length)")
-		}
-		fmt.Fprintf(w, "      output: %q\n", excerpt(r.Output))
 	}
+}
+
+// failureLines says why a result failed: its error, or its failed checks
+// and an excerpt of the output.
+func failureLines(r runner.Result) []string {
+	if r.Error != "" {
+		return []string{"error: " + r.Error}
+	}
+	var out []string
+	for _, c := range r.Checks {
+		if !c.Pass {
+			out = append(out, c.Assertion+": "+c.Detail)
+		}
+	}
+	if r.Truncated {
+		out = append(out, "answer was cut off at the token limit (num_predict or the context length)")
+	}
+	return append(out, fmt.Sprintf("output: %q", excerpt(r.Output)))
 }
 
 func status(r runner.Result) string {
@@ -526,11 +537,15 @@ func latency(r runner.Result) string {
 }
 
 func excerpt(s string) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= maxOutputExcerpt {
+	return cut(strings.TrimSpace(s), maxOutputExcerpt)
+}
+
+// cut shortens s to at most n characters.
+func cut(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
 		return s
 	}
-	return string([]rune(s)[:maxOutputExcerpt]) + "…"
+	return string([]rune(s)[:n]) + "…"
 }
 
 // JSON writes reports as indented JSON, for saving results and for other tools.

@@ -128,7 +128,7 @@ The `openai` provider talks to a server that implements the OpenAI-compatible ch
 | `EVALWRIGHT_OPENAI_BASE_URL` | The server's base URL, including its API prefix: `http://127.0.0.1:8080/v1` for the llama.cpp server on its default port, `http://127.0.0.1:11434/v1` for Ollama. Required for `openai:` models. |
 | `EVALWRIGHT_OPENAI_API_KEY` | Optional. Sent as a bearer token; local servers usually need none. |
 
-evalwright doesn't read `OPENAI_BASE_URL` or `OPENAI_API_KEY`: other tools often set them, and reading them would send eval prompts, and a key, to whatever they point at. The key never appears in the report, the `-o` results or a baseline, and is masked in errors the server sends back. A URL with credentials in it is rejected, and if a key would be sent over plain `http://` to another machine, evalwright warns.
+evalwright doesn't read `OPENAI_BASE_URL` or `OPENAI_API_KEY`: other tools often set them, and reading them would send eval prompts, and a key, to whatever they point at. The key never appears in the report, the `-o` results, a JUnit file or a baseline, and is masked in errors the server sends back. A URL with credentials in it is rejected, and if a key would be sent over plain `http://` to another machine, evalwright warns.
 
 Models are named as the server lists them, for example `openai:tiny-model` or `openai:org/Model-7B-Instruct`; `evalwright models` lists them when `EVALWRIGHT_OPENAI_BASE_URL` is set. `--pull` doesn't apply: the server decides which models it serves.
 
@@ -202,7 +202,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | 0 | the run passed: every case passed, or, with `min_pass_rate` or `--baseline`, their rules were met |
 | 1 | the run finished and failed: a case failed, a model broke `min_pass_rate`, or, with `--baseline`, results got significantly worse. The report ends with the reasons. |
 | 2 | evalwright could not run (bad suite file, missing model, Ollama not running, …) |
-| 130 | interrupted with Ctrl-C (results finished so far are still printed, and saved with `-o`) |
+| 130 | interrupted with Ctrl-C (results finished so far are still printed, and saved with `-o` and `--junit`) |
 
 ### `run` flags
 
@@ -212,6 +212,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | `--timeout` | 5m | Time limit per request and per model load. A request timeout fails that case only; a load timeout fails that model's cases only. |
 | `--pull` | off | Download models that aren't installed. |
 | `-o, --output` | | Also save full results, including every output, as JSON. |
+| `--junit` | | Also save results as JUnit XML, which CI systems show as a test report. See [JUnit reports](#junit-reports). |
 | `-q, --quiet` | off | Hide progress lines. Progress goes to stderr, so the report on stdout can be piped either way. |
 | `-m, --models` | | Run these models instead of the suite's, comma-separated. The first one is the reference the others are compared with. |
 | `--samples` | | Run each case this many times instead of the suite's `samples`. |
@@ -219,6 +220,24 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | `--baseline` | | Compare with a saved baseline, and fail only if results got significantly worse. |
 
 **Choosing `--parallel`:** match it to what your server actually runs in parallel (`OLLAMA_NUM_PARALLEL`). Extra requests wait in Ollama's queue, and that wait is measured as latency. In one test on a server handling one request at a time, the same cases averaged 0.67s with `-p 1` and 1.3s with `-p 2`. A server that does run requests together may batch them, and a batched answer isn't guaranteed to be the one the same seed gives alone, so evalwright warns when `--parallel` above 1 is used with a baseline. Use `-p 1` for runs you compare with a baseline.
+
+### JUnit reports
+
+`--junit junit.xml` writes a test suite for each suite and model, and a test case for each case. The file agrees with the exit code: it shows a failure or an error exactly when the results make evalwright exit non-zero.
+
+| Rule | A case fails when |
+|---|---|
+| Neither `--baseline` nor `min_pass_rate`, or a suite the baseline has no results for | any of its samples failed |
+| `--baseline` | it regressed. Known failures and new cases pass. |
+| `min_pass_rate` without a baseline | never: the pass rate decides |
+
+A failing case that passes by these rules has the details in its output. What isn't about one case is in a test case named `(overall)`, one per model: a drop in the overall pass rate, a broken `min_pass_rate` or `max_latency_increase`, or a run that stopped early. A failing case is an error rather than a failure if none of its failed samples got an answer.
+
+A test case's time is the sum of its samples' latencies, so with `--parallel` the total is more than the run took. Requests that got no answer count as 0.
+
+The file is also written after Ctrl-C, and when a suite can't start, for example because its server is down; it then names the suites that didn't run. If evalwright stops before running anything, because of a wrong flag or an invalid suite, it writes no file, and one from an earlier run stays as it was.
+
+**Before you publish the file,** for example as a CI artifact: it holds excerpts of the model's answers, and error messages can include the server's URL. CI systems hide secrets in logs, not in uploaded files.
 
 ### Reading the report
 
@@ -528,7 +547,7 @@ internal/assert/     Assertion interface and built-in assertions
 internal/runner/     concurrent runner: prepare, warm, run, collect, summarize, compare
 internal/stats/      intervals, paired differences, Fisher's exact test, Holm correction
 internal/baseline/   saved baselines, comparison with a baseline, pass/fail rules
-internal/report/     terminal table and JSON output
+internal/report/     terminal table, JSON and JUnit XML output
 examples/            example suites (embedded; `init` copies quickstart.yaml)
 Dockerfile           multi-stage build: static binary on distroless, non-root
 docker-compose.yml   evalwright + Ollama
@@ -559,7 +578,8 @@ CI runs the unit tests and lint, builds and smoke-tests the image, and runs an e
 - [x] Baselines: `--save-baseline` / `--baseline` with regression gating, `min_pass_rate`, `max_latency_increase`, `--samples`
 - [x] Docker image and docker-compose with Ollama; end-to-end test in CI
 - [ ] `llm_judge`, `json_schema`, `tool_called`, `similar_to` (embeddings), `safe` assertions using local models
-- [ ] JUnit, Markdown and HTML reports; red-team suite pack; releases via goreleaser
+- [x] JUnit XML output: `--junit`
+- [ ] Markdown and HTML reports; red-team suite pack; releases via goreleaser
 
 ## License
 

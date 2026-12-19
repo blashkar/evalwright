@@ -359,6 +359,24 @@ func tally(c Case) stats.Tally {
 	return stats.Tally{Passed: c.Passed, Total: c.Total}
 }
 
+// EveryCaseMustPass reports whether the rule for the suite is that every
+// case passes. Otherwise a baseline or min_pass_rate decides, and a failing
+// case doesn't fail the run by itself.
+func EveryCaseMustPass(s *suite.Suite, cmp *Comparison) bool {
+	return s.MinPassRate == nil && (cmp == nil || cmp.Missing)
+}
+
+// Failure is one reason a run fails.
+type Failure struct {
+	// Model and Case are what the reason is about. Case is empty if it is
+	// about the model as a whole, and both are empty if it is about the
+	// whole run.
+	Model, Case string
+	Message     string
+}
+
+func (f Failure) String() string { return f.Message }
+
 // Failures returns the reasons rep fails, or nil if it passes. cmp is the
 // comparison with the baseline, or nil if there is none.
 //
@@ -370,23 +388,26 @@ func tally(c Case) stats.Tally {
 // new cases never fail it. If the baseline has no results for the suite,
 // the suite is judged as if there were no baseline, so renaming a suite
 // can't switch the gate off.
-func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
-	var out []string
+func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []Failure {
+	var out []Failure
+	add := func(model, c, format string, args ...any) {
+		out = append(out, Failure{Model: model, Case: c, Message: fmt.Sprintf(format, args...)})
+	}
 	if rep.Interrupted {
-		out = append(out, "the run was interrupted")
+		add("", "", "the run was interrupted")
 	}
 	summary := rep.Summary()
 	if s.MinPassRate != nil {
 		for _, m := range summary {
 			if m.PassRate() < float64(*s.MinPassRate) {
-				out = append(out, fmt.Sprintf("%s passed %s of samples, below min_pass_rate %s",
-					m.Model, percent(m.PassRate()), s.MinPassRate))
+				add(m.Model, "", "%s passed %s of samples, below min_pass_rate %s",
+					m.Model, percent(m.PassRate()), s.MinPassRate)
 			}
 		}
 	}
 
 	if cmp == nil || cmp.Missing {
-		if s.MinPassRate == nil {
+		if EveryCaseMustPass(s, cmp) {
 			var failed, total int
 			for _, m := range summary {
 				failed, total = failed+m.Total-m.Passed, total+m.Total
@@ -396,7 +417,7 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
 				if cmp != nil {
 					msg = fmt.Sprintf("the baseline has no results for suite %s, so every case must pass: %s", cmp.Suite, msg)
 				}
-				out = append(out, msg)
+				add("", "", "%s", msg)
 			}
 		}
 		return out
@@ -404,8 +425,8 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
 
 	for _, c := range cmp.Cases {
 		if c.Status == Regressed {
-			out = append(out, fmt.Sprintf("%s regressed on %s: %d/%d, was %d/%d (%s)",
-				c.Model, c.Case, c.Now.Passed, c.Now.Total, c.Base.Passed, c.Base.Total, stats.PValue(c.P)))
+			add(c.Model, c.Case, "%s regressed on %s: %d/%d, was %d/%d (%s)",
+				c.Model, c.Case, c.Now.Passed, c.Now.Total, c.Base.Passed, c.Base.Total, stats.PValue(c.P))
 		}
 	}
 	for _, m := range cmp.Models {
@@ -413,13 +434,13 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []string {
 			continue
 		}
 		if m.Dropped() {
-			out = append(out, fmt.Sprintf("%s passes less often than in the baseline: %s points (95%% interval %s to %s)",
-				m.Model, stats.Points(m.Diff.Mean), stats.Points(m.Diff.Lo), stats.Points(m.Diff.Hi)))
+			add(m.Model, "", "%s passes less often than in the baseline: %s points (95%% interval %s to %s)",
+				m.Model, stats.Points(m.Diff.Mean), stats.Points(m.Diff.Lo), stats.Points(m.Diff.Hi))
 		}
 		if limit := s.MaxLatencyIncrease; limit != nil {
 			if inc, ok := m.LatencyIncrease(); ok && inc > float64(*limit) {
-				out = append(out, fmt.Sprintf("%s median latency is %s, %s slower than the baseline's %s (max_latency_increase %s)",
-					m.Model, m.LatencyP50.Round(time.Millisecond), percent(inc), m.BaseLatencyP50.Round(time.Millisecond), limit))
+				add(m.Model, "", "%s median latency is %s, %s slower than the baseline's %s (max_latency_increase %s)",
+					m.Model, m.LatencyP50.Round(time.Millisecond), percent(inc), m.BaseLatencyP50.Round(time.Millisecond), limit)
 			}
 		}
 	}
