@@ -266,22 +266,38 @@ func writeCases(w io.Writer, rep *runner.Report, summary []runner.ModelSummary) 
 	return tw.Flush()
 }
 
+// countColumn is a column of the quality table that counts something per
+// model.
+type countColumn struct {
+	name  string
+	count func(runner.ModelSummary) int
+}
+
 func writeQuality(w io.Writer, summary []runner.ModelSummary) error {
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	// The column appears only when an answer was cut off, so a token limit
-	// set too low stands out instead of hiding among the failures.
-	truncated := slices.ContainsFunc(summary, func(m runner.ModelSummary) bool { return m.Truncated > 0 })
+	// These columns appear only when they count something, so a token
+	// limit set too low, or a server turning requests away, stands out
+	// instead of adding a column of zeros to every report.
+	var counts []countColumn
+	for _, c := range []countColumn{
+		{"TRUNCATED", func(m runner.ModelSummary) int { return m.Truncated }},
+		{"RETRIED", func(m runner.ModelSummary) int { return m.Retried }},
+	} {
+		if slices.ContainsFunc(summary, func(m runner.ModelSummary) bool { return c.count(m) > 0 }) {
+			counts = append(counts, c)
+		}
+	}
 	fmt.Fprint(tw, "MODEL\tPASSED\tPASS RATE\t95% INTERVAL\tERRORS")
-	if truncated {
-		fmt.Fprint(tw, "\tTRUNCATED")
+	for _, c := range counts {
+		fmt.Fprint(tw, "\t"+c.name)
 	}
 	fmt.Fprintln(tw)
 	for _, m := range summary {
 		fmt.Fprintf(tw, "%s\t%d/%d\t%.0f%%\t%s\t%d",
 			m.Model, m.Passed, m.Total, m.PassRate()*100, percentRange(m.Interval()), m.Errors)
-		if truncated {
-			fmt.Fprintf(tw, "\t%d", m.Truncated)
+		for _, c := range counts {
+			fmt.Fprintf(tw, "\t%d", c.count(m))
 		}
 		fmt.Fprintln(tw)
 	}

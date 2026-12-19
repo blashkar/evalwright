@@ -134,6 +134,8 @@ Models are named as the server lists them, for example `openai:tiny-model` or `o
 
 Before any case runs, evalwright sends each model a one-token request with the suite's options, so a wrong URL, key or model name, or an option the server rejects, fails the run at once (exit 2) with the server's message. The same request is sent again just before a model's cases, so on a server that loads models on demand the first case's latency doesn't include loading the model. The LOAD column can show near 0 for such servers, since the check before the run may already have loaded it. The check is limited by `--timeout`, like every request.
 
+A request the server turns away before answering, with HTTP 429 (too many requests) or a 5xx error other than 501, is retried, up to 5 attempts in all. evalwright waits as long as the server's `Retry-After` asks, or else up to 1, 2, 4 and 8 seconds, with some randomness so parallel requests don't retry in step. All attempts share one `--timeout`: a wait that would pass it fails the request at once. The check before the run and the warm-up are retried the same way. An answer that breaks off part-way isn't retried. Latency and time to first token are those of the attempt that answered, the RETRIED column counts the requests that needed more than one, and the `-o` JSON records each one's `attempts`. Requests to Ollama's own API aren't retried.
+
 What the provider records: the answer, time to first token (a reasoning model's thinking counts, as with Ollama), token counts if the server reports them, and whether the answer was cut off at the token limit. These servers don't report how long generation took, so TOKENS/S shows `-`. They do say which model answered, and some send a backend fingerprint; evalwright records both (see [What a seed does and doesn't fix](#what-a-seed-does-and-doesnt-fix)). They don't report the model's build, the engine's version or where the model runs, so when answers don't repeat, the report can't say why; a baseline still checks whether they repeat.
 
 ### Options
@@ -232,6 +234,7 @@ After the per-request rows and the failures, evalwright prints these summaries, 
 | 95% INTERVAL | The range the model's true pass rate is likely in, given how many cases and samples the run had. See below. |
 | ERRORS | Requests that got no answer (timeouts, connection errors). |
 | TRUNCATED | Answers cut off because the model reached its token limit (`num_predict`, or the context length) before finishing. Shown only when there are any. A failure on such an answer says so, since a check may fail on the missing part; raise `num_predict` or `num_ctx` in `options` if the limit is too low for the task. |
+| RETRIED | Requests that needed more than one attempt because the server turned them away first, a sign that it is overloaded or limiting its rate. Shown only when there are any, for [OpenAI-compatible servers](#openai-compatible-servers). |
 
 **Comparison** (shown when a suite has several models) sets every model against the first one listed, case by case. The first model is the reference: typically the one you use now, and the question is whether another would do as well. For each model it reports the difference in pass rate in percentage points with its 95% interval, says whether the difference is significant, and lists the cases where one model is significantly better. Below 10 cases it warns that the result describes those cases, not the task in general.
 
@@ -504,8 +507,8 @@ CI runs the unit tests and lint, builds and smoke-tests the image, and runs an e
 - [x] Suites, templating, mock provider, deterministic assertions, table and JSON output
 - [x] Ollama provider (streaming chat, model check, pull, warm-up), `models` command
 - [x] Concurrent runner with per-model limits, per-request timeouts, Ctrl-C handling
-- [x] OpenAI-compatible servers (`openai:` provider), tested against Ollama's `/v1` and the llama.cpp server
-- [ ] On-disk response cache, retries
+- [x] OpenAI-compatible servers (`openai:` provider) with retries, tested against Ollama's `/v1` and the llama.cpp server
+- [ ] On-disk response cache
 - [x] Speed metrics (latency percentiles, time to first token, tokens/sec, answer length, load time) and pass-rate confidence intervals
 - [x] Paired model comparison with clustered intervals, per-case exact tests and multiple-comparison correction; `--models`; model digests in results
 - [x] Baselines: `--save-baseline` / `--baseline` with regression gating, `min_pass_rate`, `max_latency_increase`, `--samples`

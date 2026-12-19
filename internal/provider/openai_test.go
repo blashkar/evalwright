@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -352,6 +353,173 @@ func TestOpenAIPrepareTimeout(t *testing.T) {
 	}
 }
 
+// scripted answers each request with the next of its responses, and
+// repeats the last one once they run out.
+type scripted struct {
+	mu        sync.Mutex
+	responses []http.HandlerFunc
+	requests  int
+}
+
+func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	s.mu.Lock()
+	respond := s.responses[min(s.requests, len(s.responses)-1)]
+	s.requests++
+	s.mu.Unlock()
+	respond(w, r)
+}
+
+func (s *scripted) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// refuse turns a request away with status, asking to retry after
+// retryAfter if it isn't empty.
+func refuse(status int, retryAfter string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"error":{"message":"refused with %d"}}`, status)
+	}
+}
+
+func answer(stream []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(stream) }
+}
+
+// newRetrying returns a provider for a server with the given responses.
+// It doesn't wait between attempts: it records the waits in *waits, with
+// jitter fixed at half.
+func newRetrying(t *testing.T, responses ...http.HandlerFunc) (*scripted, *OpenAI, *[]time.Duration) {
+	t.Helper()
+	s := &scripted{responses: responses}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	c, err := openai.NewClient(srv.URL+"/v1", "", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := &[]time.Duration{}
+	return s, &OpenAI{
+		Client: c,
+		sleep:  func(_ context.Context, d time.Duration) error { *waits = append(*waits, d); return nil },
+		jitter: func() float64 { return 0.5 },
+	}, waits
+}
+
+func TestOpenAIRetries(t *testing.T) {
+	const slow = 150 * time.Millisecond
+	stream := fixture(t, "vllm-stop.sse")
+	s, o, waits := newRetrying(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(slow) // a slow refusal must not count as latency
+			refuse(http.StatusTooManyRequests, "7")(w, r)
+		},
+		refuse(http.StatusServiceUnavailable, ""),
+		refuse(http.StatusBadGateway, ""),
+		answer(stream),
+	)
+	resp, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Text != "Red, yellow and blue." || resp.Attempts != 4 || s.count() != 4 {
+		t.Errorf("response = %+v after %d requests, want the answer on attempt 4", resp, s.count())
+	}
+	// Retry-After as asked; then 2s and 4s backoffs, half fixed and half jitter.
+	if want := []time.Duration{7 * time.Second, 1500 * time.Millisecond, 3 * time.Second}; !slices.Equal(*waits, want) {
+		t.Errorf("waits = %v, want %v", *waits, want)
+	}
+	if resp.Latency >= slow || resp.Metrics.TimeToFirstToken >= slow {
+		t.Errorf("latency %s, first token %s: want the answered attempt's only", resp.Latency, resp.Metrics.TimeToFirstToken)
+	}
+}
+
+func TestOpenAINotRetried(t *testing.T) {
+	stream := fixture(t, "vllm-stop.sse")
+	for _, tt := range []struct {
+		name  string
+		first http.HandlerFunc
+	}{
+		{"bad request", refuse(http.StatusBadRequest, "")},
+		{"unauthorized", refuse(http.StatusUnauthorized, "")},
+		{"not implemented", refuse(http.StatusNotImplemented, "")},
+		// The answer had started: retrying would hide a failing server.
+		{"error part-way through the stream", answer(fixture(t, "error-midstream.sse"))},
+	} {
+		s, o, waits := newRetrying(t, tt.first, answer(stream))
+		resp, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+		if err == nil || resp.Attempts != 1 || s.count() != 1 || len(*waits) != 0 {
+			t.Errorf("%s: err = %v, %d attempts, %d requests, waits %v; want one failed attempt", tt.name, err, resp.Attempts, s.count(), *waits)
+		}
+	}
+}
+
+func TestOpenAIRetryGivesUp(t *testing.T) {
+	s, o, waits := newRetrying(t, refuse(http.StatusServiceUnavailable, ""))
+	resp, err := o.Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+	if err == nil || !strings.Contains(err.Error(), "refused with 503 (HTTP 503) (gave up after 5 attempts)") {
+		t.Errorf("error = %v, want the server's message and the attempts", err)
+	}
+	if resp.Attempts != maxAttempts || s.count() != maxAttempts || len(*waits) != maxAttempts-1 {
+		t.Errorf("%d attempts, %d requests, waits %v", resp.Attempts, s.count(), *waits)
+	}
+}
+
+// A wait that would outlast the request's time limit fails at once, and
+// says so, rather than ending in a timeout later.
+func TestOpenAIRetryPastDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s, o, waits := newRetrying(t, refuse(http.StatusTooManyRequests, "30"))
+	_, err := o.Generate(ctx, Request{Model: "m", Prompt: "hi"})
+	if err == nil || !strings.Contains(err.Error(), "the server asked to retry after 30s, past the time limit") {
+		t.Errorf("error = %v", err)
+	}
+	if s.count() != 1 || len(*waits) != 0 {
+		t.Errorf("%d requests, waits %v; want no retry", s.count(), *waits)
+	}
+}
+
+// Ctrl-C while waiting to retry stops at once, with the real sleep.
+func TestOpenAIRetryCancelled(t *testing.T) {
+	_, o, _ := newRetrying(t, refuse(http.StatusTooManyRequests, "60"))
+	o.sleep = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	if _, err := o.Generate(ctx, Request{Model: "m", Prompt: "hi"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s, want it to stop at once", took)
+	}
+}
+
+// The check before the run and the warm-up retry too: one 429 there
+// shouldn't fail the whole run.
+func TestOpenAIPrepareAndWarmRetry(t *testing.T) {
+	stream := fixture(t, "vllm-stop.sse")
+	s, o, _ := newRetrying(t,
+		refuse(http.StatusTooManyRequests, ""), answer(stream),
+		refuse(http.StatusServiceUnavailable, ""), answer(stream),
+	)
+	if _, err := o.Prepare(context.Background(), "m", nil); err != nil {
+		t.Errorf("Prepare: %v", err)
+	}
+	if _, err := o.Warm(context.Background(), "m", nil); err != nil {
+		t.Errorf("Warm: %v", err)
+	}
+	if s.count() != 4 {
+		t.Errorf("%d requests, want each retried once", s.count())
+	}
+}
+
 // redirect sends every request to target, whatever host its URL names, so
 // a client can be configured with a remote-looking URL in a test.
 type redirect struct{ target *url.URL }
@@ -414,7 +582,9 @@ func TestOpenAIErrorsNeverShowKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = (&OpenAI{Client: c}).Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
+	// A 500 is retried, so the final error is from the last attempt.
+	noWait := func(context.Context, time.Duration) error { return nil }
+	_, err = (&OpenAI{Client: c, sleep: noWait}).Generate(context.Background(), Request{Model: "m", Prompt: "hi"})
 	if err == nil || strings.Contains(err.Error(), testKey) || !strings.Contains(err.Error(), "[redacted]") {
 		t.Errorf("error = %v, want the server's message with the key redacted", err)
 	}

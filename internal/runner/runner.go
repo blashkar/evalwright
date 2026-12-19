@@ -34,6 +34,10 @@ type Result struct {
 	// off. A check that fails on such an answer may be failing on what's
 	// missing rather than on what the model said.
 	Truncated bool `json:"truncated,omitempty"`
+	// Attempts is how many requests it took when the server turned some
+	// away and the provider retried; it is left out when the first one
+	// answered. Latency and Metrics are the answered request's alone.
+	Attempts int `json:"attempts,omitempty"`
 	// ServedModel and Backend are the model ID and backend fingerprint the
 	// server reported for this answer, if it reports them.
 	ServedModel string `json:"served_model,omitempty"`
@@ -421,6 +425,9 @@ func (r *Runner) runOne(ctx context.Context, t target, s *suite.Suite, j job) Re
 
 	req := provider.Request{Model: t.model, System: s.System, Prompt: j.c.prompt, Options: opts}
 	resp, err := t.p.Generate(reqCtx, req)
+	if resp.Attempts > 1 {
+		res.Attempts = resp.Attempts
+	}
 	if err != nil {
 		// A failed request is a failed case, not a fatal error: one slow or
 		// flaky request shouldn't throw away the rest of the run.

@@ -18,8 +18,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The environment variables that configure the client. They are not the
@@ -118,6 +120,10 @@ type APIError struct {
 	// middle of a stream.
 	StatusCode int
 	Message    string
+	// RetryAfter is the response's Retry-After header, if it sent one:
+	// how long the server asks the client to wait before trying again.
+	// See ParseRetryAfter.
+	RetryAfter string
 }
 
 func (e *APIError) Error() string {
@@ -199,7 +205,28 @@ func (c *Client) readError(resp *http.Response) error {
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
-	return &APIError{StatusCode: resp.StatusCode, Message: c.redact(msg)}
+	return &APIError{StatusCode: resp.StatusCode, Message: c.redact(msg), RetryAfter: resp.Header.Get("Retry-After")}
+}
+
+// ParseRetryAfter returns how long a Retry-After header asks to wait, as
+// of now. The header is a number of seconds or an HTTP date. It returns
+// false if v is empty or neither; a date in the past means no wait.
+func ParseRetryAfter(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs < 0 {
+			return 0, false
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	t, err := http.ParseTime(v)
+	if err != nil {
+		return 0, false
+	}
+	return max(t.Sub(now), 0), true
 }
 
 // errorMessage returns the message of an error object, or "" if b isn't one.

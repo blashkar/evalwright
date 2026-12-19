@@ -323,7 +323,7 @@ func fakeOpenAI(t *testing.T, key string) *int {
 		mu.Unlock()
 		prompt := body.Messages[len(body.Messages)-1].Content
 		if strings.Contains(prompt, "fail") {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusUnprocessableEntity) // not retried, so the test doesn't wait
 			fmt.Fprintf(w, `{"error":{"message":"upstream failed for %s"}}`, r.Header.Get("Authorization"))
 			return
 		}
