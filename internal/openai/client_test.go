@@ -3,12 +3,14 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testKey = "sk-test-0123456789abcdef"
@@ -236,5 +238,44 @@ func TestModels(t *testing.T) {
 	models, err := c.Models(context.Background())
 	if err != nil || len(models) != 1 || models[0].ID != "tiny-model" {
 		t.Errorf("Models() = %v, %v", models, err)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		in     string
+		want   time.Duration
+		wantOK bool
+	}{
+		{"", 0, false},
+		{"5", 5 * time.Second, true},
+		{" 0 ", 0, true},
+		{"-1", 0, false},
+		{"Sat, 19 Dec 2026 12:00:30 GMT", 30 * time.Second, true},
+		{"Sat, 19 Dec 2026 11:59:00 GMT", 0, true}, // already past: no wait
+		{"soon", 0, false},
+		// Too long for a Duration, and too long for an integer.
+		{"9300000000", maxRetryAfter, true},
+		{"99999999999999999999999", maxRetryAfter, true},
+		{"-99999999999999999999999", 0, false},
+	}
+	for _, tt := range tests {
+		got, ok := ParseRetryAfter(tt.in, now)
+		if got != tt.want || ok != tt.wantOK {
+			t.Errorf("ParseRetryAfter(%q) = %s, %v; want %s, %v", tt.in, got, ok, tt.want, tt.wantOK)
+		}
+	}
+}
+
+func TestAPIErrorKeepsRetryAfter(t *testing.T) {
+	c := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	err := c.Chat(context.Background(), ChatRequest{Model: "m"}, func(Chunk) error { return nil })
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.RetryAfter != "7" || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("error = %#v, want a 429 with Retry-After 7", err)
 	}
 }

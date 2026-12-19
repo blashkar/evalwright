@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,8 +59,8 @@ func TestTable(t *testing.T) {
 	if strings.Contains(got, "Passed, by case") {
 		t.Errorf("one model and one sample per case needs no per-case table:\n%s", got)
 	}
-	if strings.Contains(got, "TRUNCATED") || strings.Contains(got, "cut off") {
-		t.Errorf("no answer was truncated, so the report shouldn't mention it:\n%s", got)
+	if strings.Contains(got, "TRUNCATED") || strings.Contains(got, "cut off") || strings.Contains(got, "RETRIED") {
+		t.Errorf("no answer was truncated or retried, so the report shouldn't mention it:\n%s", got)
 	}
 	// A request that got no answer has no latency, not a latency of 0s.
 	for line := range strings.Lines(got) {
@@ -435,5 +436,38 @@ func TestTableServedModelChanged(t *testing.T) {
 	}
 	if want := "served model changed: model-v2, was model-v1"; !strings.Contains(buf.String(), want) {
 		t.Errorf("missing %q:\n%s", want, buf.String())
+	}
+}
+
+func TestTableRetried(t *testing.T) {
+	rep := sampleReport()
+	rep.Results[0].Attempts = 2
+	var buf bytes.Buffer
+	if err := Table(&buf, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "ERRORS  RETRIED\n") || strings.Contains(got, "TRUNCATED") {
+		t.Errorf("want a RETRIED column and no TRUNCATED one:\n%s", got)
+	}
+
+	// Both columns, each with its own count.
+	rep.Results[1].Truncated = true
+	rep.Results[2].Attempts = 5
+	buf.Reset()
+	if err := Table(&buf, rep, nil); err != nil {
+		t.Fatal(err)
+	}
+	var header, row []string
+	for line := range strings.Lines(buf.String()) {
+		f := strings.Fields(line)
+		if slices.Contains(f, "ERRORS") {
+			header = f
+		} else if header != nil && row == nil && len(f) > 0 {
+			row = f
+		}
+	}
+	if len(row) < 3 || !slices.Equal(header[len(header)-3:], []string{"ERRORS", "TRUNCATED", "RETRIED"}) ||
+		!slices.Equal(row[len(row)-3:], []string{"1", "1", "2"}) {
+		t.Errorf("header %v, row %v; want 1 error, 1 truncated, 2 retried", header, row)
 	}
 }

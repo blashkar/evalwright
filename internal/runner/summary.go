@@ -16,6 +16,9 @@ type ModelSummary struct {
 	// Truncated counts answers cut off at the token limit. Many of them
 	// usually mean num_predict is too low for the task.
 	Truncated int
+	// Retried counts requests that needed more than one attempt: the
+	// server turned them away first, a sign that it is overloaded.
+	Retried int
 
 	// The timings below cover only requests that got an answer: counting a
 	// failed request's zero latency would make an unreliable model look fast.
@@ -88,6 +91,9 @@ func (r *Report) Summary() []ModelSummary {
 		}
 		if res.Truncated {
 			out[i].Truncated++
+		}
+		if res.Attempts > 1 {
+			out[i].Retried++
 		}
 		if res.Error != "" {
 			out[i].Errors++

@@ -334,6 +334,47 @@ func TestRunRecordsSampling(t *testing.T) {
 	}
 }
 
+// retrying takes as many attempts per request as its model's name says,
+// and fails after them if the prompt is "fail".
+type retrying struct{}
+
+func (retrying) Generate(_ context.Context, req provider.Request) (provider.Response, error) {
+	n, _ := strconv.Atoi(req.Model)
+	if req.Prompt == "fail" {
+		return provider.Response{Attempts: n}, errors.New("gave up")
+	}
+	return provider.Response{Text: req.Prompt, Attempts: n}, nil
+}
+
+func TestRunRecordsAttempts(t *testing.T) {
+	r := Runner{Providers: provider.Registry{"r": retrying{}}}
+	s := mustParse(t, "name: s\nmodels: [r:1, r:3]\nprompt: \"{{.q}}\"\ncases:\n"+
+		"  - {vars: {q: hi}, assert: [{contains: hi}]}\n  - {vars: {q: fail}, assert: [{contains: hi}]}\n")
+	rep, err := r.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Results are per model, then per case; a failed request keeps its count.
+	for i, want := range []int{0, 0, 3, 3} {
+		if got := rep.Results[i].Attempts; got != want {
+			t.Errorf("result %d: Attempts = %d, want %d", i, got, want)
+		}
+	}
+	if sum := rep.Summary(); sum[0].Retried != 0 || sum[1].Retried != 2 {
+		t.Errorf("Retried = %d, %d; want 0, 2", sum[0].Retried, sum[1].Retried)
+	}
+	// The JSON mentions attempts only where there was more than one.
+	for i, want := range []bool{false, false, true, true} {
+		b, err := json.Marshal(rep.Results[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), `"attempts":3`); got != want || !want && strings.Contains(string(b), "attempts") {
+			t.Errorf("result %d JSON = %s, want attempts: %v", i, b, want)
+		}
+	}
+}
+
 // serving reports which model answered: model-a for the first sample,
 // model-b for the rest, as an endpoint that routes requests might.
 type serving struct{ provider.Mock }

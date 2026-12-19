@@ -34,6 +34,10 @@ type Response struct {
 	// content and the software for certain; they are only the server's
 	// word, so they are recorded separately.
 	ServedModel, Backend string
+	// Attempts is how many requests it took, for providers that retry a
+	// request the server turned away; 0 or 1 means the first one
+	// answered. Latency and Metrics are the answered request's alone.
+	Attempts int
 	// Metrics are the provider's measurements of the request. Fields a
 	// provider can't measure are left at zero.
 	Metrics Metrics

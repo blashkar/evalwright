@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,6 +33,12 @@ type OpenAI struct {
 	Timeout time.Duration
 
 	warnOnce sync.Once
+	// sleep waits for d, or returns ctx's error if it is done first, and
+	// jitter returns a number in [0, 1). Tests replace them, so retries
+	// run without waiting and with a known backoff; nil means the real
+	// ones.
+	sleep  func(ctx context.Context, d time.Duration) error
+	jitter func() float64
 }
 
 var (
@@ -81,13 +88,21 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 	}
 	msgs = append(msgs, openai.Message{Role: "user", Content: req.Prompt})
 
-	start := time.Now()
-	var text strings.Builder
-	var m Metrics
-	truncated := false
-	var served, backend string
-	err := o.Client.Chat(ctx, openai.ChatRequest{Model: req.Model, Messages: msgs, Parameters: req.Options},
-		func(ch openai.Chunk) error {
+	var (
+		start           time.Time
+		text            strings.Builder
+		m               Metrics
+		truncated       bool
+		served, backend string
+	)
+	chat := openai.ChatRequest{Model: req.Model, Messages: msgs, Parameters: req.Options}
+	attempts, err := o.retry(ctx, func() error {
+		// Each attempt starts afresh, so what is measured is the answered
+		// request alone, not the waits and refusals before it.
+		start = time.Now()
+		text.Reset()
+		m, truncated, served, backend = Metrics{}, false, "", ""
+		return o.Client.Chat(ctx, chat, func(ch openai.Chunk) error {
 			if served == "" {
 				served = servedModelID(ch.Model)
 			}
@@ -114,13 +129,90 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 			}
 			return nil
 		})
+	})
 	if err != nil {
-		return Response{}, err
+		return Response{Attempts: attempts}, err
 	}
 	return Response{
 		Text: text.String(), Latency: time.Since(start), Truncated: truncated,
-		ServedModel: served, Backend: backend, Metrics: m,
+		ServedModel: served, Backend: backend, Attempts: attempts, Metrics: m,
 	}, nil
+}
+
+// Retries are limited by the request's time limit (--timeout) and by
+// maxAttempts, so a server that keeps refusing fails the request rather
+// than holding up the run. Without Retry-After, the wait doubles from
+// firstBackoff, with jitter so parallel requests don't retry in step.
+const (
+	maxAttempts  = 5
+	firstBackoff = time.Second
+)
+
+// retry calls do until it succeeds, fails in a way waiting can't fix, or
+// the attempts or the time run out, and returns how many calls it made.
+// Only a refusal before the answer starts is retried: 429 Too Many
+// Requests and 5xx server errors other than 501 Not Implemented. An
+// error part-way through a stream has no status and isn't retried.
+func (o *OpenAI) retry(ctx context.Context, do func() error) (int, error) {
+	for attempt := 1; ; attempt++ {
+		err := do()
+		status := openai.StatusCode(err)
+		retryable := status == http.StatusTooManyRequests ||
+			status >= 500 && status <= 599 && status != http.StatusNotImplemented
+		if !retryable || attempt == maxAttempts {
+			if retryable {
+				err = fmt.Errorf("%w (gave up after %d attempts)", err, attempt)
+			}
+			return attempt, err
+		}
+
+		wait, asked := o.retryWait(err, attempt)
+		if deadline, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(deadline) {
+			// Waiting would only end in a timeout; say why instead.
+			if asked {
+				return attempt, fmt.Errorf("%w; the server asked to retry after %s, past the time limit", err, wait.Round(time.Second))
+			}
+			return attempt, fmt.Errorf("%w; no time left to retry", err)
+		}
+		sleep := o.sleep
+		if sleep == nil {
+			sleep = sleepContext
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return attempt, err
+		}
+	}
+}
+
+// retryWait returns how long to wait before attempt+1: what the server's
+// Retry-After asks for, if it sent one (asked is then true), or else an
+// exponential backoff with jitter.
+func (o *OpenAI) retryWait(err error, attempt int) (wait time.Duration, asked bool) {
+	var apiErr *openai.APIError
+	if errors.As(err, &apiErr) {
+		if d, ok := openai.ParseRetryAfter(apiErr.RetryAfter, time.Now()); ok {
+			return d, true
+		}
+	}
+	jitter := o.jitter
+	if jitter == nil {
+		jitter = rand.Float64
+	}
+	// Half fixed, half random: never a retry at once, never all in step.
+	d := firstBackoff << (attempt - 1)
+	return d/2 + time.Duration(jitter()*float64(d/2)), false
+}
+
+// sleepContext waits for d, or until ctx is done.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // servedModelID returns the model ID a server reported, reduced to its
@@ -203,7 +295,11 @@ func (o *OpenAI) probe(ctx context.Context, model string, options map[string]any
 	}
 	params[limit] = 1
 	req := openai.ChatRequest{Model: model, Messages: []openai.Message{{Role: "user", Content: "Say OK."}}, Parameters: params}
-	err := o.Client.Chat(ctx, req, func(openai.Chunk) error { return nil })
+	// Retried like any request: a busy server at the check would otherwise
+	// fail the whole run.
+	_, err := o.retry(ctx, func() error {
+		return o.Client.Chat(ctx, req, func(openai.Chunk) error { return nil })
+	})
 
 	switch openai.StatusCode(err) {
 	case 0:

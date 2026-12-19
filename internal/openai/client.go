@@ -14,12 +14,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The environment variables that configure the client. They are not the
@@ -118,6 +121,10 @@ type APIError struct {
 	// middle of a stream.
 	StatusCode int
 	Message    string
+	// RetryAfter is the response's Retry-After header, if it sent one:
+	// how long the server asks the client to wait before trying again.
+	// See ParseRetryAfter.
+	RetryAfter string
 }
 
 func (e *APIError) Error() string {
@@ -199,7 +206,36 @@ func (c *Client) readError(resp *http.Response) error {
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
-	return &APIError{StatusCode: resp.StatusCode, Message: c.redact(msg)}
+	return &APIError{StatusCode: resp.StatusCode, Message: c.redact(msg), RetryAfter: resp.Header.Get("Retry-After")}
+}
+
+// maxRetryAfter is the longest whole number of seconds a Duration holds,
+// about 292 years.
+const maxRetryAfter = math.MaxInt64 / time.Second * time.Second
+
+// ParseRetryAfter returns how long a Retry-After header asks to wait, as
+// of now. The header is a number of seconds or an HTTP date. It returns
+// false if v is empty or neither; a date in the past means no wait, and a
+// number too large for a Duration means maxRetryAfter: wrapping around
+// would turn a request to stay away into an immediate retry.
+func ParseRetryAfter(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	// Out of range, ParseInt returns the nearest int64, which is capped too.
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		if secs < 0 {
+			return 0, false
+		}
+		return time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second, true
+	}
+	t, err := http.ParseTime(v)
+	if err != nil {
+		return 0, false
+	}
+	return max(t.Sub(now), 0), true
 }
 
 // errorMessage returns the message of an error object, or "" if b isn't one.
