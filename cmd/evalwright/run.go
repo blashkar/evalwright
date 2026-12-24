@@ -183,6 +183,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 			}
 			gate.Failures = baseline.Failures(rep, s, gate.Baseline)
 			gate.EveryCase = baseline.EveryCaseMustPass(s, gate.Baseline)
+			gate.MinPassRate = s.MinPassRate != nil
 			// Print partial results even if the run was interrupted.
 			fmt.Fprintln(progress)
 			if err := report.Table(out, rep, gate); err != nil {

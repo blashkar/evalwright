@@ -103,6 +103,44 @@ func TestJUnitGate(t *testing.T) {
 	}
 }
 
+// A case the baseline has no results for passes, failing or not, and its
+// output says it wasn't gated.
+func TestJUnitUngated(t *testing.T) {
+	rep := &runner.Report{Suite: "s", Results: []runner.Result{
+		failedCheck("known", 1, "no"),
+		failedCheck("added", 1, "no"),
+		{Case: "added2", Model: "m", Sample: 1, Pass: true},
+	}}
+	cmp := &baseline.Comparison{Suite: "s", Models: []baseline.ModelResult{{Model: "m"}}, Cases: []baseline.CaseResult{
+		{Model: "m", Case: "known", Status: baseline.Unchanged},
+		{Model: "m", Case: "added", Status: baseline.New},
+		{Model: "m", Case: "added2", Status: baseline.New},
+	}}
+	_, got := writeJUnit(t, SuiteRun{Suite: "s", Report: rep, Gate: &Gate{Baseline: cmp}})
+	cases := got.Suites[0].Cases
+	if got.Failures != 0 || got.Errors != 0 {
+		t.Fatalf("totals = %+v, want every case to pass", got.junitCounts)
+	}
+	for i, want := range []string{
+		"0 of 1 samples passed; the gate accepts this\n",
+		"0 of 1 samples passed; not in the baseline, so not gated\n",
+		"1 of 1 samples passed; not in the baseline, so not gated",
+	} {
+		if out := cases[i].Out; !strings.HasPrefix(out, want) || (i == 1 && !strings.Contains(out, "output does not contain it")) {
+			t.Errorf("%s: output = %q, want it to start with %q", cases[i].Name, out, want)
+		}
+	}
+
+	// When the suite is missing from the baseline, every case is gated.
+	cmp.Missing = true
+	_, got = writeJUnit(t, SuiteRun{Suite: "s", Report: rep, Gate: &Gate{Baseline: cmp, EveryCase: true}})
+	for _, c := range got.Suites[0].Cases {
+		if strings.Contains(c.Out, "not gated") {
+			t.Errorf("%s: output = %q", c.Name, c.Out)
+		}
+	}
+}
+
 func TestJUnitStopped(t *testing.T) {
 	rep := &runner.Report{Suite: "s", Interrupted: true, Results: []runner.Result{
 		{Case: "ok", Model: "a", Sample: 1, Pass: true}, {Case: "ok", Model: "b", Sample: 1, Pass: true},
