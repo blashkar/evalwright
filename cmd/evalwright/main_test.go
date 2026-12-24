@@ -935,3 +935,30 @@ func TestOllamaPasswordNotShown(t *testing.T) {
 		t.Errorf("models: err = %v, want one without the password", err)
 	}
 }
+
+// A password in EVALWRIGHT_OPENAI_BASE_URL is refused before anything
+// runs, and appears in no message and no file.
+func TestOpenAIBaseURLPasswordNotShown(t *testing.T) {
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "http://user:s3cret@127.0.0.1:9/v1")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	dir := t.TempDir()
+	results, junit := filepath.Join(dir, "results.json"), filepath.Join(dir, "junit.xml")
+	stdout, stderr, err := execute(t, "run", path, "-o", results, "--junit", junit)
+	if err == nil || !strings.Contains(err.Error(), "it contains credentials") {
+		t.Fatalf("err = %v, want the URL refused", err)
+	}
+	for name, text := range map[string]string{"error": err.Error(), "stdout": stdout, "stderr": stderr} {
+		if strings.Contains(text, "s3cret") {
+			t.Errorf("%s shows the password:\n%s", name, text)
+		}
+	}
+	// Refused before anything runs, so neither file is written.
+	for _, f := range []string{results, junit} {
+		if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: stat error = %v, want no file", f, err)
+		}
+	}
+	if _, _, err := execute(t, "models"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("models: err = %v, want the URL refused without the password", err)
+	}
+}
