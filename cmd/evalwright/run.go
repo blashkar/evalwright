@@ -194,6 +194,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		run := report.SuiteRun{Suite: s.Name, Report: rep, Gate: gate}
 		if runErr != nil {
 			run.Stopped, run.Detail = whyStopped(runErr, suites[i+1:])
+			reports = markStopped(reports, rep, s, runErr, suites[i+1:])
 		}
 		runs = append(runs, run)
 		if runErr != nil {
@@ -202,9 +203,11 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	}
 
 	// Save results even after Ctrl-C: a partial run can take a long time to repeat.
+	// The results file is written even if no suite ran, so a file from an
+	// earlier run isn't left in its place.
 	// One file that can't be written doesn't cost the user the other.
 	var writeErrs []error
-	if opts.outPath != "" && len(reports) > 0 {
+	if opts.outPath != "" {
 		writeErrs = append(writeErrs, writeFile(opts.outPath, func(w io.Writer) error { return report.JSON(w, reports) }))
 	}
 	if opts.junit != "" {
@@ -318,6 +321,30 @@ func whyStopped(err error, notRun []*suite.Suite) (message, detail string) {
 		message += "; suites not run: " + strings.Join(names, ", ")
 	}
 	return message, detail
+}
+
+// markStopped records, for -o, why the run stopped at suite s and which
+// suites it never started, so that the file alone shows the run is
+// incomplete. rep is s's report, already in reports, or nil if s stopped
+// before any case ran. Added entries have every field a report has, so
+// readers that expect them can still read the file.
+func markStopped(reports []*runner.Report, rep *runner.Report, s *suite.Suite, err error, notRun []*suite.Suite) []*runner.Report {
+	if rep == nil {
+		rep = &runner.Report{Suite: s.Name}
+		reports = append(reports, rep)
+	}
+	if rep.Results == nil {
+		rep.Results = []runner.Result{} // [], not null
+	}
+	if errors.Is(err, context.Canceled) {
+		rep.Interrupted = true
+	} else {
+		rep.Error = err.Error()
+	}
+	for _, s := range notRun {
+		reports = append(reports, &runner.Report{Suite: s.Name, NotRun: true, Results: []runner.Result{}})
+	}
+	return reports
 }
 
 // writeFile creates the file at path and fills it with write.

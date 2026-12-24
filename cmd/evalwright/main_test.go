@@ -295,6 +295,106 @@ func TestRunJUnitSuiteThatCannotStart(t *testing.T) {
 	}
 }
 
+// When a suite can't start, the results file must say so and name the
+// suites that never ran, as the JUnit file does, even if no suite ran at all.
+func TestRunOutputSuiteThatCannotStart(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", down.URL+"/v1")
+	suite := func(name, model string) string {
+		return writeSuite(t, fmt.Sprintf("name: %s\nmodels: [%s]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n", name, model))
+	}
+	first, second, third := suite("first", "mock:a"), suite("second", "openai:m"), suite("third", "mock:a")
+
+	for _, tt := range []struct {
+		name   string
+		suites []string
+		want   string // suite: ran, error or not run
+	}{
+		{"a later suite", []string{first, second, third}, "first:ran second:error third:not run"},
+		{"the first suite", []string{second, third}, "second:error third:not run"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			results, junit := filepath.Join(dir, "results.json"), filepath.Join(dir, "junit.xml")
+			// A file from an earlier run, which must not survive.
+			if err := os.WriteFile(results, []byte(`[{"suite":"old","results":[]}]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"run", "-q", "-o", results, "--junit", junit}, tt.suites...)
+			if _, _, err := execute(t, args...); err == nil || errors.Is(err, errSuiteFailed) {
+				t.Fatalf("err = %v, want one that exits with 2", err)
+			}
+
+			b := readFile(t, results)
+			var reps []runner.Report
+			if err := json.Unmarshal([]byte(b), &reps); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range reps {
+				state := "ran"
+				switch {
+				case r.NotRun:
+					state = "not run"
+				case r.Error != "":
+					state = "error"
+				}
+				got = append(got, r.Suite+":"+state)
+			}
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("results file says %v, want %s\n%s", got, tt.want, b)
+			}
+			// Added entries keep every field, so strict readers can still read them.
+			var raw []map[string]any
+			if err := json.Unmarshal([]byte(b), &raw); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range raw {
+				for _, key := range []string{"suite", "started", "duration_ns", "results"} {
+					if _, ok := r[key]; !ok {
+						t.Errorf("entry %v has no %q", r["suite"], key)
+					}
+				}
+				if r["results"] == nil {
+					t.Errorf("entry %v has null results, want []", r["suite"])
+				}
+			}
+
+			// The JUnit file agrees about which suites ran and which didn't.
+			var ran []string
+			for _, s := range readJUnit(t, junit).Suites {
+				ran = append(ran, strings.SplitN(s.Name, " · ", 2)[0])
+			}
+			var wantRan []string
+			for _, r := range reps {
+				if !r.NotRun {
+					wantRan = append(wantRan, r.Suite)
+				}
+			}
+			if strings.Join(ran, " ") != strings.Join(wantRan, " ") {
+				t.Errorf("JUnit file has suites %v, results file ran %v", ran, wantRan)
+			}
+		})
+	}
+}
+
+// A suite file that doesn't load stops evalwright before anything runs, so
+// a results file already at the path is left as it is.
+func TestRunOutputKeptWhenSuitesDontLoad(t *testing.T) {
+	results := filepath.Join(t.TempDir(), "results.json")
+	old := `[{"suite":"old","results":[]}]`
+	if err := os.WriteFile(results, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execute(t, "run", "-q", "-o", results, writeSuite(t, "name: x\n")); err == nil {
+		t.Fatal("want an error for a suite with no models or cases")
+	}
+	if got := readFile(t, results); got != old {
+		t.Errorf("results file = %s, want it unchanged", got)
+	}
+}
+
 // A path that can't be written doesn't cost the user the other file.
 func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
 	dir := t.TempDir()
@@ -375,8 +475,9 @@ func TestRunInterruptedStillWritesResults(t *testing.T) {
 	if err := json.Unmarshal(b, &reps); err != nil {
 		t.Fatal(err)
 	}
-	if len(reps) != 1 || !reps[0].Interrupted || len(reps[0].Results) != 1 || !reps[0].Results[0].Pass {
-		t.Errorf("saved results = %s, want 1 interrupted report with the 1 finished case", b)
+	if len(reps) != 2 || !reps[0].Interrupted || reps[0].Error != "" || len(reps[0].Results) != 1 || !reps[0].Results[0].Pass ||
+		reps[1].Suite != "next" || !reps[1].NotRun {
+		t.Errorf("saved results = %s, want 1 interrupted report with the 1 finished case, then next not run", b)
 	}
 	j := readJUnit(t, junit)
 	if j.Errors != 1 || len(j.Suites) != 1 || len(j.Suites[0].Cases) != 2 ||

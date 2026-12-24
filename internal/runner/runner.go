@@ -59,6 +59,11 @@ type Report struct {
 	Duration time.Duration `json:"duration_ns"`
 	// Interrupted is set when the run was cancelled before every case ran.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Error is why the run stopped at this suite, unless it was interrupted.
+	Error string `json:"error,omitempty"`
+	// NotRun is set for a suite that never started because the run stopped
+	// at an earlier one.
+	NotRun bool `json:"not_run,omitempty"`
 	// Parallel is the most requests that were sent to one model at a time.
 	// Above 1, a server may batch requests together, and a batched answer
 	// isn't always exactly the answer the same request gets on its own.
