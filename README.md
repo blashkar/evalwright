@@ -221,6 +221,8 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 
 **Choosing `--parallel`:** match it to what your server actually runs in parallel (`OLLAMA_NUM_PARALLEL`). Extra requests wait in Ollama's queue, and that wait is measured as latency. In one test on a server handling one request at a time, the same cases averaged 0.67s with `-p 1` and 1.3s with `-p 2`. A server that does run requests together may batch them, and a batched answer isn't guaranteed to be the one the same seed gives alone, so evalwright warns when `--parallel` above 1 is used with a baseline. Use `-p 1` for runs you compare with a baseline.
 
+**The `-o` file** holds one entry per suite, in the order they ran. It is written once evalwright starts running suites, even if a suite then can't run, so a file from an earlier run isn't left in its place. If evalwright stops before running any suite (a suite file or the baseline doesn't load, an option is wrong, or a provider can't be set up), nothing is written and a file already at that path is left as it is. When the run stops early, the suite it stopped at has `"interrupted": true` after Ctrl-C, or `"error"` with the reason, and each suite after it has `"not_run": true` and no results. The file records results, not whether the run passed: the exit code decides that.
+
 ### JUnit reports
 
 `--junit junit.xml` writes a test suite for each suite and model, and a test case for each case. The file agrees with the exit code: it shows a failure or an error exactly when the results make evalwright exit non-zero.
