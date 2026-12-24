@@ -104,6 +104,31 @@ func TestParseErrors(t *testing.T) {
 			`model "m:a" is listed more than once`,
 		},
 		{
+			"second document",
+			"name: x\nmodels: [m:a]\nprompt: a\ncases: [{assert: [{contains: a}]}]\n---\nname: y\n",
+			`more after a "---" line`,
+		},
+		{
+			"second document after an empty one",
+			"name: x\nmodels: [m:a]\nprompt: a\ncases: [{assert: [{contains: a}]}]\n---\n---\nname: y\n",
+			`more after a "---" line`,
+		},
+		{
+			"null var",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.q}}\"\ncases: [{name: c, vars: {q: }, assert: [{contains: a}]}]\n",
+			`case "c": var q has no value; write "" for an empty one`,
+		},
+		{
+			"null nested var",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.user.name}}\"\ncases: [{name: c, vars: {user: {name: }}, assert: [{contains: a}]}]\n",
+			`case "c": var user.name has no value`,
+		},
+		{
+			"null var in a list",
+			"name: x\nmodels: [m:a]\nprompt: \"{{range .items}}{{.}}{{end}}\"\ncases: [{name: c, vars: {items: [a, null]}, assert: [{contains: a}]}]\n",
+			`case "c": var items[1] has no value`,
+		},
+		{
 			"bad template",
 			"name: x\nmodels: [m:a]\nprompt: \"{{.oops\"\ncases: [{assert: [{contains: a}]}]\n",
 			"parsing prompt template",
@@ -119,6 +144,19 @@ func TestParseErrors(t *testing.T) {
 				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Empty documents, such as a "---" at the end of the file, are harmless,
+// and an empty string is a value.
+func TestParseAllowsEmptyDocumentAndEmptyVar(t *testing.T) {
+	src := "name: x\nmodels: [m:a]\nprompt: \"[{{.q}}]\"\ncases: [{vars: {q: \"\"}, assert: [{contains: a}]}]\n---\n# nothing here\n"
+	s, err := Parse(strings.NewReader(src), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Render(s.Cases[0]); err != nil || got != "[]" {
+		t.Errorf("Render = %q, %v; want []", got, err)
 	}
 }
 
@@ -154,6 +192,19 @@ func TestLoadPromptFile(t *testing.T) {
 	}
 	if got != "Hello Go" {
 		t.Errorf("Render = %q, want %q", got, "Hello Go")
+	}
+
+	// An absolute prompt_file is used as it is, not joined to the suite's folder.
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(suitePath, []byte(strings.Replace(src, "p.txt", filepath.Join(dir, "p.txt"), 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(elsewhere, "s.yaml")
+	if err := os.Rename(suitePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(moved); err != nil {
+		t.Errorf("Load with an absolute prompt_file: %v", err)
 	}
 }
 
@@ -274,6 +325,15 @@ func TestLimits(t *testing.T) {
 	}
 	if *s.MinPassRate != 0.8 || *s.MaxLatencyIncrease != 0.125 || s.MinPassRate.String() != "80%" {
 		t.Errorf("limits = %v, %v", *s.MinPassRate, *s.MaxLatencyIncrease)
+	}
+	for in, want := range map[string]string{"55%": "55%", "12.5%": "12.5%", "0.1%": "0.1%", "100%": "100%", "33.3333%": "33.3333%"} {
+		s, err := Parse(strings.NewReader(src+"min_pass_rate: "+in+"\n"), "test.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.MinPassRate.String(); got != want {
+			t.Errorf("min_pass_rate %s shows as %s, want %s", in, got, want)
+		}
 	}
 
 	for limits, wantErr := range map[string]string{

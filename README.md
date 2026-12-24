@@ -91,7 +91,7 @@ models:                         # provider:model; list several to compare them
   - ollama:qwen3:30b-a3b-instruct-2507-q4_K_M
 options: { temperature: 0.7, seed: 7 }   # passed to the model; see "Samples and seeds"
 system: You are a concise support assistant.
-prompt: |                       # Go text/template; or use prompt_file: path.txt
+prompt: |                       # Go text/template; or prompt_file: path.txt, relative to this file
   Question: {{.question}}
 samples: 3                      # run each case 3 times (LLM output varies)
 cases:
@@ -106,6 +106,8 @@ cases:
 # min_pass_rate: 80%            # each model must pass 80% of samples, instead of every case passing
 # max_latency_increase: 25%     # with --baseline: fail if a model's median latency rises more than this
 ```
+
+A suite file holds one suite: content after a `---` line is an error rather than ignored. A var with no value (`q:` with nothing after it), even inside a map or list, is an error naming the case and var; write `q: ""` for an empty one.
 
 More in [`examples/`](examples). `evalwright models` lists your installed models in the `provider:model` form a suite expects.
 
@@ -187,11 +189,11 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 
 | Assertion | Value | Passes when |
 |---|---|---|
-| `equals` | string | output equals the value, ignoring surrounding whitespace |
+| `equals` | string | output equals the value, ignoring surrounding whitespace (`equals: ""` requires an empty answer; `equals:` with no value is an error) |
 | `contains` / `icontains` | string | output contains the value (`icontains` ignores case) |
 | `not_contains` | string | output does not contain the value |
-| `regex` | RE2 pattern | output matches the pattern anywhere, even with an empty match: `^\s*$` passes on an empty answer |
-| `not_regex` | RE2 pattern | output does not match the pattern anywhere: `^$` fails on an empty answer (a failure quotes the text that matched, or gives its offset if it is empty) |
+| `regex` | RE2 pattern, not empty | output matches the pattern anywhere, even with an empty match: `^\s*$` passes on an empty answer |
+| `not_regex` | RE2 pattern, not empty | output does not match the pattern anywhere: `^$` fails on an empty answer (a failure quotes the text that matched, or gives its offset if it is empty) |
 | `max_length` | int | output has at most this many characters |
 | `max_latency_ms` | int | the model answered within this many milliseconds |
 

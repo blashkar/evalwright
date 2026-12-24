@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -104,11 +106,13 @@ func (p *Percent) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func (p Percent) String() string {
-	return strconv.FormatFloat(float64(p)*100, 'f', -1, 64) + "%"
+	// Rounded, so 55% isn't shown as 55.00000000000001%, the nearest
+	// float64 to 0.55 times 100.
+	return strconv.FormatFloat(math.Round(float64(p)*100*1e9)/1e9, 'f', -1, 64) + "%"
 }
 
-// Load reads and validates the suite at path. A prompt_file is resolved
-// relative to the suite file's directory.
+// Load reads and validates the suite at path. A relative prompt_file is
+// resolved relative to the suite file's directory.
 func Load(path string) (*Suite, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -131,6 +135,21 @@ func Parse(r io.Reader, path string) (*Suite, error) {
 		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// Another document after "---" would otherwise be ignored without a
+	// word. An empty one, such as a "---" at the end, is harmless.
+	for {
+		var extra any
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if extra != nil {
+			return nil, fmt.Errorf("%s: a suite file holds one suite, but there is more after a \"---\" line", path)
+		}
+	}
 
 	s.applyDefaults()
 	if err := s.validate(); err != nil {
@@ -139,7 +158,10 @@ func Parse(r io.Reader, path string) (*Suite, error) {
 
 	prompt := s.Prompt
 	if s.PromptFile != "" {
-		s.promptPath = filepath.Join(filepath.Dir(path), s.PromptFile)
+		s.promptPath = s.PromptFile
+		if !filepath.IsAbs(s.promptPath) {
+			s.promptPath = filepath.Join(filepath.Dir(path), s.promptPath)
+		}
 		b, err := os.ReadFile(s.promptPath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading prompt_file: %w", path, err)
@@ -200,6 +222,10 @@ func (s *Suite) validate() error {
 		if len(c.Assert) == 0 {
 			errs = append(errs, fmt.Errorf("case %q: at least one assertion is required", c.Name))
 		}
+		for _, v := range nullVars("", c.Vars) {
+			// The template would render it as "<no value>".
+			errs = append(errs, fmt.Errorf(`case %q: var %s has no value; write "" for an empty one`, c.Name, v))
+		}
 	}
 	for _, n := range duplicates(names) {
 		errs = append(errs, fmt.Errorf("case name %q is used more than once (unnamed cases are named case-1, case-2, ...)", n))
@@ -227,6 +253,33 @@ func (s *Suite) validate() error {
 		errs = append(errs, fmt.Errorf("options.stop must be a string or a list of strings, got %v", v))
 	}
 	return errors.Join(errs...)
+}
+
+// nullVars returns the names of the values in v that are null, such as
+// `q:` with nothing after it, including those inside maps and lists:
+// "q", "user.name", "items[2]".
+func nullVars(name string, v any) []string {
+	switch v := v.(type) {
+	case nil:
+		return []string{name}
+	case map[string]any:
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			inner := k
+			if name != "" {
+				inner = name + "." + k
+			}
+			out = append(out, nullVars(inner, v[k])...)
+		}
+		return out
+	case []any:
+		var out []string
+		for i, e := range v {
+			out = append(out, nullVars(fmt.Sprintf("%s[%d]", name, i), e)...)
+		}
+		return out
+	}
+	return nil
 }
 
 // tokenLimitOptions are the names of the limit on an answer's length:

@@ -574,3 +574,21 @@ func TestShortList(t *testing.T) {
 		}
 	}
 }
+
+// A pass rate below min_pass_rate never shows as equal to it.
+func TestPercentBelow(t *testing.T) {
+	for _, tt := range []struct {
+		rate, limit float64
+		want        string
+	}{
+		{0.5, 0.8, "50%"},
+		{239.0 / 300, 0.8, "79.7%"},
+		{0.7999, 0.8, "79.99%"},
+		{0.5499, 0.55, "54.99%"},
+		{0.54999999, 0.55, "54.999999%"},
+	} {
+		if got := percentBelow(tt.rate, tt.limit); got != tt.want {
+			t.Errorf("percentBelow(%v, %v) = %s, want %s", tt.rate, tt.limit, got, tt.want)
+		}
+	}
+}
