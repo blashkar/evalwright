@@ -21,8 +21,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/blashkar/evalwright/internal/netx"
 )
 
 // The environment variables that configure the client. They are not the
@@ -182,7 +183,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if netx.IsConnRefused(err) {
 			return nil, fmt.Errorf("cannot reach the server at %s; is it running? Check %s: %w", c.base, BaseURLEnv, err)
 		}
 		return nil, err

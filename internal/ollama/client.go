@@ -18,7 +18,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"syscall"
+
+	"github.com/blashkar/evalwright/internal/netx"
 )
 
 // DefaultHost is where Ollama listens unless OLLAMA_HOST says otherwise.
@@ -154,7 +155,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if netx.IsConnRefused(err) {
 			hint := ""
 			if c.schemePort != "" {
 				// Earlier versions added 11434 to such a host, so a setting
