@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "errored",
+      "models": [
+        {
+          "model": "mock:echo",
+          "parallel": 1,
+          "latency_p50_ns": 42,
+          "cases": [
+            {
+              "case": "france",
+              "passed": 2,
+              "total": 2,
+              "seeds": [
+                7,
+                8
+              ],
+              "fingerprint": {
+                "system": "e3b0c44298fc1c14",
+                "prompt": "221acfeb028204b9",
+                "options": "3da0871dab938cbc",
+                "checks": "f01928973c8a0a9b"
+              },
+              "outputs": "daa76b7bb233789a"
+            },
+            {
+              "case": "down",
+              "passed": 0,
+              "total": 2,
+              "seeds": [
+                7,
+                8
+              ],
+              "fingerprint": {
+                "system": "e3b0c44298fc1c14",
+                "prompt": "3a77bfb72b125c6b",
+                "options": "3da0871dab938cbc",
+                "checks": "522aefa26e0690a8"
+              },
+              "outputs": "82f15c9835be0ca4"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

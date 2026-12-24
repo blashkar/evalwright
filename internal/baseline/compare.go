@@ -95,6 +95,11 @@ type ModelResult struct {
 	// LatencyP50 and BaseLatencyP50 are the median latencies; zero if not
 	// measured.
 	LatencyP50, BaseLatencyP50 time.Duration
+	// Errors is how many of the Samples got an error instead of an answer,
+	// and BaseErrors of the BaseSamples in the baseline. BaseErrorsKnown is
+	// false for a baseline saved before evalwright recorded errors.
+	Errors, Samples, BaseErrors, BaseSamples int
+	BaseErrorsKnown                          bool
 }
 
 // RuntimeChange is one difference from the baseline in what ran a model.
@@ -182,6 +187,30 @@ type Comparison struct {
 	RemovedModels []string
 }
 
+// ErrorCounts describes, for each model with samples that got an error
+// instead of an answer in this run or in the baseline, how many: "model a
+// 3 of 10 now, 0 of 10 in the baseline". It returns "" if there were
+// none, or if the baseline has no results for the suite. It names models
+// and counts only: an error's text can hold a URL.
+func (c *Comparison) ErrorCounts() string {
+	if c.Missing {
+		return ""
+	}
+	var models []string
+	for _, m := range c.Models {
+		switch {
+		case m.New && m.Errors > 0:
+			models = append(models, fmt.Sprintf("model %s %d of %d now, not in the baseline", m.Model, m.Errors, m.Samples))
+		case m.New:
+		case !m.BaseErrorsKnown && m.Errors > 0:
+			models = append(models, fmt.Sprintf("model %s %d of %d now; the baseline doesn't record errors", m.Model, m.Errors, m.Samples))
+		case m.Errors > 0 || m.BaseErrors > 0:
+			models = append(models, fmt.Sprintf("model %s %d of %d now, %d of %d in the baseline", m.Model, m.Errors, m.Samples, m.BaseErrors, m.BaseSamples))
+		}
+	}
+	return shortJoin(models, "; ")
+}
+
 // significance is the p-value below which a change counts as real.
 const significance = 0.05
 
@@ -198,7 +227,9 @@ func Compare(base *File, rep *runner.Report) *Comparison {
 	for _, m := range now.Models {
 		i := slices.IndexFunc(saved.Models, func(b Model) bool { return b.Model == m.Model })
 		if i < 0 {
-			cmp.Models = append(cmp.Models, ModelResult{Model: m.Model, New: true, Digest: m.Digest, LatencyP50: m.LatencyP50})
+			mr := ModelResult{Model: m.Model, New: true, Digest: m.Digest, LatencyP50: m.LatencyP50}
+			mr.Errors, mr.Samples, _ = m.errorCount()
+			cmp.Models = append(cmp.Models, mr)
 			for _, c := range m.Cases {
 				cmp.Cases = append(cmp.Cases, CaseResult{Model: m.Model, Case: c.Case, Status: New, Now: tally(c)})
 			}
@@ -230,6 +261,8 @@ func compareModel(now, base Model, interrupted bool) (ModelResult, []CaseResult)
 		BaseLatencyP50:   base.LatencyP50,
 		Runtime:          runtimeChanges(now, base),
 	}
+	mr.Errors, mr.Samples, _ = now.errorCount()
+	mr.BaseErrors, mr.BaseSamples, mr.BaseErrorsKnown = base.errorCount()
 	// What changed for the whole model is a change for each of its cases.
 	var modelChanges []string
 	if mr.BuildChanged() {
@@ -266,16 +299,22 @@ func compareModel(now, base Model, interrupted bool) (ModelResult, []CaseResult)
 		if c.Total != b.Total {
 			r.Changes = append(r.Changes, "samples")
 		}
+		// An error isn't an answer: samples that errored the same way twice
+		// don't show that the model answered the same, so such a case is
+		// never identical or counted as reproduced, and is tested. This
+		// run's errors are enough to tell: equal hashes mean equal answers
+		// and errors, so without errors now, the baseline had none either.
+		errored := c.Errors != nil && *c.Errors > 0
 		// Without seeds the answers aren't expected to repeat, so only seeded
 		// cases count toward how well the run reproduces the baseline.
-		if len(r.Changes) == 0 && len(c.Seeds) > 0 {
+		if len(r.Changes) == 0 && len(c.Seeds) > 0 && !errored {
 			mr.Reproducible++
 			if c.Outputs == b.Outputs {
 				mr.Reproduced++
 			}
 		}
 		switch {
-		case len(r.Changes) == 0 && c.Outputs == b.Outputs:
+		case len(r.Changes) == 0 && c.Outputs == b.Outputs && !errored:
 			r.Status = Identical
 		case r.Now == r.Base:
 			r.Status = Unchanged

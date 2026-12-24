@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -400,12 +401,19 @@ func TestRunOutputKeptWhenSuitesDontLoad(t *testing.T) {
 func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
 	dir := t.TempDir()
 	junit := filepath.Join(dir, "junit.xml")
-	// A folder in the way can't be found before the run, unlike a missing one.
-	in := filepath.Join(dir, "r.json")
-	if err := os.Mkdir(in, 0o755); err != nil {
+	// A folder that can't be written to is found only when the file is
+	// created, unlike a missing folder or a folder in the file's place.
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder can still be written to on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only folder")
+	}
+	readOnly := filepath.Join(dir, "read-only")
+	if err := os.Mkdir(readOnly, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--junit", junit, "-o", in)
+	_, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--junit", junit, "-o", filepath.Join(readOnly, "r.json"))
 	if err == nil || errors.Is(err, errSuiteFailed) {
 		t.Errorf("err = %v, want the failed write", err)
 	}
@@ -462,6 +470,9 @@ func TestRunBadPaths(t *testing.T) {
 		{[]string{"--junit", suitePath}, "--junit names the suite file " + suitePath},
 		{[]string{"--save-baseline", suiteLink}, "--save-baseline names the suite file " + suitePath},
 		{[]string{"-o", promptPath}, "--output names the prompt_file " + promptPath + " of " + promptSuite},
+		{[]string{"-o", sub}, "--output names a folder, not a file: " + sub},
+		{[]string{"--junit", sub}, "--junit names a folder, not a file: " + sub},
+		{[]string{"--save-baseline", sub}, "--save-baseline names a folder, not a file: " + sub},
 		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder"},
 		{[]string{"-o", filepath.Join(dir, "nope", "r.json")}, "--output: folder"},
 		{[]string{"--save-baseline", filepath.Join(dir, "nope", "b.json")}, "--save-baseline: folder"},
@@ -974,5 +985,49 @@ func TestModelsTimeoutZeroMeansNoLimit(t *testing.T) {
 	stdout, _, err := execute(t, "models", "--timeout", "0")
 	if err != nil || !strings.Contains(stdout, "ollama:m:latest") {
 		t.Errorf("err = %v, stdout = %q; want the list", err, stdout)
+	}
+}
+
+// Requests that errored are named in a warning, even with -q, when a
+// baseline is saved or compared with, by model and count, never by their
+// text. Pass/fail and exit codes don't change.
+func TestRunWarnsAboutErroredRequests(t *testing.T) {
+	fakeOpenAI(t, "sk-test")
+	path := writeSuite(t, "name: s\nmodels: [openai:m]\nprompt: \"{{.q}}\"\ncases:\n"+
+		"  - {name: ok, vars: {q: hi}, assert: [{contains: hi}]}\n"+
+		"  - {name: down, vars: {q: fail}, assert: [{contains: fail}]}\n")
+	base := filepath.Join(t.TempDir(), "base.json")
+
+	_, stderr, err := execute(t, "run", "-q", path, "--save-baseline", base)
+	if !errors.Is(err, errSuiteFailed) {
+		t.Fatalf("saving: err = %v, want exit 1 as before: a case failed", err)
+	}
+	if want := "warning: the baseline holds requests that errored, in suite s: model openai:m 1 of 2 samples. Each counts as a failed sample, and an error isn't an answer."; !strings.Contains(stderr, want) {
+		t.Errorf("saving: stderr missing %q:\n%s", want, stderr)
+	}
+
+	stdout, stderr, err := execute(t, "run", "-q", path, "--baseline", base)
+	if err != nil {
+		t.Fatalf("comparing: err = %v, want a pass as before: a known failure", err)
+	}
+	if want := "warning: suite s: requests errored, which count as failed samples: model openai:m 1 of 2 now, 1 of 2 in the baseline"; !strings.Contains(stderr, want) {
+		t.Errorf("comparing: stderr missing %q:\n%s", want, stderr)
+	}
+	// The errored case is tested, not taken as having repeated its answers.
+	if strings.Contains(stdout, "Every case (2) gave the same answers") {
+		t.Errorf("errors were taken as answers that repeated:\n%s", stdout)
+	}
+	if strings.Contains(stderr, "upstream failed") || strings.Contains(stderr, "sk-test") {
+		t.Errorf("a warning shows an error's text:\n%s", stderr)
+	}
+
+	// A suite without errors gets no warning.
+	healthy := writeSuite(t, "name: h\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	healthyBase := filepath.Join(t.TempDir(), "base.json")
+	if _, stderr, err := execute(t, "run", "-q", healthy, "--save-baseline", healthyBase); err != nil || strings.Contains(stderr, "errored") {
+		t.Errorf("healthy save: err = %v, stderr = %s", err, stderr)
+	}
+	if _, stderr, err := execute(t, "run", "-q", healthy, "--baseline", healthyBase); err != nil || strings.Contains(stderr, "errored") {
+		t.Errorf("healthy compare: err = %v, stderr = %s", err, stderr)
 	}
 }

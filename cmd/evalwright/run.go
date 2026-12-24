@@ -185,6 +185,11 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		if rep != nil {
 			if base != nil {
 				gate.Baseline = baseline.Compare(base, rep)
+				// Shown even with --quiet: errored requests count as failed
+				// samples, which the report's verdict doesn't say.
+				if counts := gate.Baseline.ErrorCounts(); counts != "" {
+					fmt.Fprintf(errOut, "warning: suite %s: requests errored, which count as failed samples: %s\n", s.Name, counts)
+				}
 			}
 			gate.Failures = baseline.Failures(rep, s, gate.Baseline)
 			gate.EveryCase = baseline.EveryCaseMustPass(s, gate.Baseline)
@@ -235,6 +240,9 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 			return fmt.Errorf("saving baseline: %w", err)
 		}
 		fmt.Fprintf(errOut, "Saved baseline to %s\n", opts.saveBaseline)
+		for _, counts := range b.ErrorCounts() {
+			fmt.Fprintf(errOut, "warning: the baseline holds requests that errored, in %s. Each counts as a failed sample, and an error isn't an answer.\n", counts)
+		}
 	}
 	if failed {
 		return errSuiteFailed
@@ -351,6 +359,10 @@ func checkPaths(opts runOptions, suites []string) error {
 	for _, f := range files {
 		if !f.writes || f.path == "" {
 			continue
+		}
+		// Found now, not when the file is written after the whole run.
+		if fi, err := os.Stat(f.path); err == nil && fi.IsDir() {
+			return fmt.Errorf("%s names a folder, not a file: %s", f.flag, f.path)
 		}
 		if fi, err := os.Stat(filepath.Dir(f.path)); err != nil || !fi.IsDir() {
 			return fmt.Errorf("%s: folder %s doesn't exist", f.flag, filepath.Dir(f.path))
