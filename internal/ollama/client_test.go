@@ -195,6 +195,9 @@ func TestHostPasswordNotShown(t *testing.T) {
 		"http://user:s3cret@:11434",   // no host name
 		"http://user:s3cret@box:port", // not a URL
 		"http://user:s3cret@box%zz",   // not a URL
+		"http://user:s3cret/x@box:1",  // not a URL, with "/" in the password
+		"http://user:s3cret#x@box:1",  // with "#"
+		"http://user:s3cret?x@box:1",  // with "?"
 	} {
 		_, err := NewClient(host, nil)
 		if err == nil || strings.Contains(err.Error(), "s3cret") {

@@ -98,18 +98,16 @@ func parseHost(s string) (_ *url.URL, schemePort string, _ error) {
 	return u, schemePort, nil
 }
 
-// redact returns host with anything between "://" and an "@" replaced, for
-// a host url.Parse can't read and so can't redact.
+// redact returns host with everything between "://" and the last "@"
+// replaced, for a host url.Parse can't read and so can't redact. The last
+// "@" in the whole string, because a password url.Parse can't read may
+// itself hold "/", "?" or "#", which would otherwise end the search early.
 func redact(host string) string {
 	scheme, rest, ok := strings.Cut(host, "://")
 	if !ok {
 		return host
 	}
-	end := strings.IndexAny(rest, "/?#")
-	if end < 0 {
-		end = len(rest)
-	}
-	if at := strings.LastIndex(rest[:end], "@"); at >= 0 {
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
 		rest = "xxxxx" + rest[at:]
 	}
 	return scheme + "://" + rest

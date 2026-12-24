@@ -51,13 +51,16 @@ func newModelsCmd() *cobra.Command {
 	}
 	// A server that accepts connections but never answers would otherwise
 	// make the command hang.
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "time limit for each server's list of models")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "time limit for each server's list of models (0 for no limit)")
 	return cmd
 }
 
 // withTimeout runs list with ctx limited to timeout, and says what timed
-// out if the limit is reached.
+// out if the limit is reached. A timeout of 0 means no limit, as for run.
 func withTimeout(ctx context.Context, timeout time.Duration, what string, list func(context.Context) error) error {
+	if timeout <= 0 {
+		return list(ctx)
+	}
 	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := list(limited)

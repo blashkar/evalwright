@@ -962,3 +962,17 @@ func TestOpenAIBaseURLPasswordNotShown(t *testing.T) {
 		t.Errorf("models: err = %v, want the URL refused without the password", err)
 	}
 }
+
+// models --timeout 0 means no limit, as it does for run.
+func TestModelsTimeoutZeroMeansNoLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[{"name":"m:latest"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OLLAMA_HOST", srv.URL)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "")
+	stdout, _, err := execute(t, "models", "--timeout", "0")
+	if err != nil || !strings.Contains(stdout, "ollama:m:latest") {
+		t.Errorf("err = %v, stdout = %q; want the list", err, stdout)
+	}
+}
