@@ -348,6 +348,7 @@ func TestTableBaseline(t *testing.T) {
 		"median latency 120ms, was 100ms (+20%)",
 		"b: new, not in the baseline.",
 		"old: in the baseline, not run this time.",
+		"warning: not gated, because the baseline has no results for them:\n    models: b\n  Save a new baseline",
 		"c2    a      REGRESSED (p = 0.012)  0/5  5/5       prompt, model build",
 		"c3    a      unchanged              5/5  5/5       answers only",
 		"c1    b      new                    5/5  -         -",
@@ -368,6 +369,93 @@ func TestTableBaseline(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "PASS  cmp") {
 		t.Errorf("want PASS:\n%s", buf.String())
+	}
+}
+
+// New models and cases are never failed by the gate, so the report says
+// they weren't gated, naming them.
+func TestUngatedWarning(t *testing.T) {
+	newCase := func(model, name string) baseline.CaseResult {
+		return baseline.CaseResult{Model: model, Case: name, Status: baseline.New}
+	}
+	known := func(model, name string) baseline.CaseResult {
+		return baseline.CaseResult{Model: model, Case: name, Status: baseline.Identical}
+	}
+	tests := []struct {
+		name string
+		gate Gate
+		want string
+	}{
+		{
+			name: "nothing new",
+			gate: Gate{Baseline: &baseline.Comparison{
+				Models: []baseline.ModelResult{{Model: "a"}},
+				Cases:  []baseline.CaseResult{known("a", "c1")},
+			}},
+		},
+		{
+			name: "suite missing from the baseline",
+			gate: Gate{Baseline: &baseline.Comparison{
+				Missing: true,
+				Models:  []baseline.ModelResult{{Model: "a", New: true}},
+				Cases:   []baseline.CaseResult{newCase("a", "c1")},
+			}},
+		},
+		{
+			name: "a new model and a new case in an existing model",
+			gate: Gate{Baseline: &baseline.Comparison{
+				Models: []baseline.ModelResult{{Model: "a"}, {Model: "b"}, {Model: "c", New: true}},
+				Cases: []baseline.CaseResult{
+					known("a", "c1"), newCase("a", "c2"), newCase("a", "c3"),
+					known("b", "c1"), newCase("b", "c2"),
+					newCase("c", "c1"), newCase("c", "c2"), newCase("c", "c3"),
+				},
+			}},
+			want: "\n  warning: not gated, because the baseline has no results for them:\n" +
+				"    models: c\n" +
+				"    cases: c2 (on a, b)\n" +
+				"    cases: c3 (on a)\n" +
+				"  Save a new baseline once you've reviewed their results, so that they are gated from then on.\n",
+		},
+		{
+			name: "min_pass_rate",
+			gate: Gate{MinPassRate: true, Baseline: &baseline.Comparison{
+				Models: []baseline.ModelResult{{Model: "a"}},
+				Cases:  []baseline.CaseResult{newCase("a", "c1")},
+			}},
+			want: "\n  warning: not gated, because the baseline has no results for them:\n" +
+				"    cases: c1 (on a)\n" +
+				"  min_pass_rate still applies to them. Save a new baseline once you've reviewed their results, so that they are gated from then on.\n",
+		},
+		{
+			name: "long lists are cut",
+			gate: Gate{Baseline: func() *baseline.Comparison {
+				cmp := &baseline.Comparison{}
+				for _, m := range []string{"a", "b", "c", "d"} {
+					cmp.Models = append(cmp.Models, baseline.ModelResult{Model: m})
+					for _, c := range []string{"n1", "n2", "n3", "n4", "n5"} {
+						cmp.Cases = append(cmp.Cases, newCase(m, c))
+					}
+				}
+				for _, m := range []string{"e", "f", "g", "h"} {
+					cmp.Models = append(cmp.Models, baseline.ModelResult{Model: m, New: true})
+				}
+				return cmp
+			}()},
+			want: "\n  warning: not gated, because the baseline has no results for them:\n" +
+				"    models: e, f, g, +1 more\n" +
+				"    cases: n1, n2, n3, +2 more (on a, b, c, +1 more)\n" +
+				"  Save a new baseline once you've reviewed their results, so that they are gated from then on.\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writeUngated(&buf, &tt.gate)
+			if buf.String() != tt.want {
+				t.Errorf("got:\n%s\nwant:\n%s", buf.String(), tt.want)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,6 +202,10 @@ func junitResult(samples []runner.Result, gate *Gate, model string) junitCase {
 		}
 	}
 	c.Out = fmt.Sprintf("%d of %d samples passed", len(samples)-failed, len(samples))
+	isNew := ungated(gate, model, samples[0].Case)
+	if isNew {
+		c.Out += "; not in the baseline, so not gated"
+	}
 	if failed == 0 {
 		return c
 	}
@@ -212,7 +217,10 @@ func junitResult(samples []runner.Result, gate *Gate, model string) junitCase {
 	} else if reasons := reasonsFor(gate.Failures, model, samples[0].Case); len(reasons) > 0 {
 		message = reasons[0]
 	} else {
-		c.Out += "; the gate accepts this\n" + text
+		if !isNew {
+			c.Out += "; the gate accepts this"
+		}
+		c.Out += "\n" + text
 		return c
 	}
 	problem := &junitProblem{Message: message, Text: text}
@@ -223,6 +231,15 @@ func junitResult(samples []runner.Result, gate *Gate, model string) junitCase {
 		c.Failure = problem
 	}
 	return c
+}
+
+// ungated reports whether the baseline has no results for the case, which
+// the gate therefore never fails.
+func ungated(gate *Gate, model, name string) bool {
+	cmp := gate.Baseline
+	return cmp != nil && !cmp.Missing && slices.ContainsFunc(cmp.Cases, func(c baseline.CaseResult) bool {
+		return c.Model == model && c.Case == name && c.Status == baseline.New
+	})
 }
 
 // reasonsFor returns the messages of the failures about a model and case.

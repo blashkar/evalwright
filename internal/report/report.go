@@ -29,6 +29,9 @@ type Gate struct {
 	// EveryCase is set if the rule is that every case must pass; see
 	// baseline.EveryCaseMustPass.
 	EveryCase bool
+	// MinPassRate is set if the suite has min_pass_rate, which applies to
+	// models and cases the baseline has no results for, too.
+	MinPassRate bool
 }
 
 // Table writes a results table, the details of every failure, pass counts
@@ -74,6 +77,7 @@ func Table(w io.Writer, rep *runner.Report, gate *Gate) error {
 		if err := writeBaseline(w, gate.Baseline); err != nil {
 			return err
 		}
+		writeUngated(w, gate)
 		if len(gate.Failures) > 0 {
 			fmt.Fprintln(w, "\nFailed because:")
 			for _, f := range gate.Failures {
@@ -174,6 +178,61 @@ func writeBaseline(w io.Writer, cmp *baseline.Comparison) error {
 		fmt.Fprintf(w, "  The other %d gave the same answers as in the baseline.\n", identical)
 	}
 	return nil
+}
+
+// writeUngated warns about the models and cases the baseline has no
+// results for. The gate can't tell whether they got worse, so it never fails
+// them, and a reader of the comparison could otherwise take them as checked.
+func writeUngated(w io.Writer, gate *Gate) {
+	cmp := gate.Baseline
+	if cmp == nil || cmp.Missing {
+		return // every case is judged as if there were no baseline
+	}
+	var models []string
+	for _, m := range cmp.Models {
+		if m.New {
+			models = append(models, m.Model)
+		}
+	}
+	// A case added to a suite is new for each of its models, so cases are
+	// listed once per set of models rather than once per model.
+	var order []string
+	ranBy := map[string][]string{}
+	for _, c := range cmp.Cases {
+		if c.Status != baseline.New || slices.Contains(models, c.Model) {
+			continue
+		}
+		if _, ok := ranBy[c.Case]; !ok {
+			order = append(order, c.Case)
+		}
+		ranBy[c.Case] = append(ranBy[c.Case], c.Model)
+	}
+	type group struct{ cases, models []string }
+	var groups []group
+	for _, name := range order {
+		i := slices.IndexFunc(groups, func(g group) bool { return slices.Equal(g.models, ranBy[name]) })
+		if i < 0 {
+			groups = append(groups, group{models: ranBy[name]})
+			i = len(groups) - 1
+		}
+		groups[i].cases = append(groups[i].cases, name)
+	}
+	if len(models) == 0 && len(groups) == 0 {
+		return
+	}
+
+	fmt.Fprintln(w, "\n  warning: not gated, because the baseline has no results for them:")
+	if len(models) > 0 {
+		fmt.Fprintf(w, "    models: %s\n", baseline.ShortList(models))
+	}
+	for _, g := range groups {
+		fmt.Fprintf(w, "    cases: %s (on %s)\n", baseline.ShortList(g.cases), baseline.ShortList(g.models))
+	}
+	note := "Save a new baseline once you've reviewed their results, so that they are gated from then on."
+	if gate.MinPassRate {
+		note = "min_pass_rate still applies to them. " + note
+	}
+	fmt.Fprintf(w, "  %s\n", note)
 }
 
 // reproductionNote says how many cases didn't repeat their answers although

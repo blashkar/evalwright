@@ -530,6 +530,46 @@ cases:
 
 // A baseline without results for the suite, here because the suite was
 // renamed, can't excuse failures: every case must pass, as without one.
+// New models and cases pass the gate, as before, and the report names them
+// as not gated.
+func TestRunBaselineWarnsAboutUngated(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "base.json")
+	old := "name: s\nmodels: [mock:a]\nprompt: \"{{.q}}\"\n%scases: [{name: c1, vars: {q: hi}, assert: [{contains: hi}]}]\n"
+	if _, _, err := execute(t, "run", "-q", writeSuite(t, fmt.Sprintf(old, "")), "--save-baseline", base); err != nil {
+		t.Fatal(err)
+	}
+	grown := "name: %s\nmodels: [mock:a, mock:b]\nprompt: \"{{.q}}\"\n%scases:\n" +
+		"  - {name: c1, vars: {q: hi}, assert: [{contains: hi}]}\n" +
+		"  - {name: c2, vars: {q: no}, assert: [{contains: hi}]}\n"
+	for _, tt := range []struct {
+		name, suite string
+		want        []string
+	}{
+		{"new model and case", fmt.Sprintf(grown, "s", ""), []string{
+			"warning: not gated, because the baseline has no results for them:\n    models: mock:b\n    cases: c2 (on mock:a)\n  Save a new baseline",
+		}},
+		{"min_pass_rate", fmt.Sprintf(grown, "s", "min_pass_rate: 50%\n"), []string{
+			"    cases: c2 (on mock:a)\n  min_pass_rate still applies to them. Save a new baseline",
+		}},
+		{"suite missing from the baseline", fmt.Sprintf(grown, "renamed", "min_pass_rate: 50%\n"), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, _, err := execute(t, "run", "-q", writeSuite(t, tt.suite), "--baseline", base)
+			if err != nil {
+				t.Fatalf("err = %v, want a pass: new models and cases aren't gated\n%s", err, stdout)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("missing %q:\n%s", want, stdout)
+				}
+			}
+			if tt.want == nil && strings.Contains(stdout, "not gated") {
+				t.Errorf("a suite missing from the baseline is gated in full:\n%s", stdout)
+			}
+		})
+	}
+}
+
 func TestRunBaselineMissingSuite(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "base.json")
 	suiteSrc := "name: %s\nmodels: [mock:echo]\nprompt: hello\ncases: [{assert: [{contains: %s}]}]\n"
