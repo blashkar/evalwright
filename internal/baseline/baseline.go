@@ -17,6 +17,7 @@ import (
 	"hash"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
@@ -76,6 +77,10 @@ type Case struct {
 	Fingerprint runner.Fingerprint `json:"fingerprint"`
 	// Outputs is a hash of every sample's answer (or error), in sample order.
 	Outputs string `json:"outputs"`
+	// Errors is how many samples got an error instead of an answer. It is
+	// nil in a baseline saved before evalwright recorded it, where it is
+	// unknown; older versions ignore it, so the format stays the same.
+	Errors *int `json:"errors"`
 }
 
 // FromReports returns a baseline of reps. A baseline must be complete, so an
@@ -99,6 +104,50 @@ func (f *File) Suite(name string) (*Suite, bool) {
 		}
 	}
 	return nil, false
+}
+
+// ErrorCounts returns, for each suite of f that has samples with errors,
+// a description of how many each model got, such as "suite s: model a 3
+// of 10 samples, model b 10 of 10". It names models and counts only: an
+// error's text can hold a URL.
+func (f *File) ErrorCounts() []string {
+	var out []string
+	for _, s := range f.Suites {
+		var models []string
+		for _, m := range s.Models {
+			if errors, samples, _ := m.errorCount(); errors > 0 {
+				models = append(models, fmt.Sprintf("model %s %d of %d samples", m.Model, errors, samples))
+			}
+		}
+		if len(models) > 0 {
+			out = append(out, fmt.Sprintf("suite %s: %s", s.Name, shortJoin(models, ", ")))
+		}
+	}
+	return out
+}
+
+// errorCount returns how many of m's samples got an error, how many
+// samples there were, and whether the errors are known: a baseline saved
+// before evalwright recorded them doesn't say.
+func (m Model) errorCount() (errors, samples int, known bool) {
+	known = true
+	for _, c := range m.Cases {
+		samples += c.Total
+		if c.Errors == nil {
+			known = false
+			continue
+		}
+		errors += *c.Errors
+	}
+	return errors, samples, known
+}
+
+// shortJoin joins items with sep, showing at most maxListed of them.
+func shortJoin(items []string, sep string) string {
+	if len(items) <= maxListed {
+		return strings.Join(items, sep)
+	}
+	return fmt.Sprintf("%s%s+%d more", strings.Join(items[:maxListed], sep), sep, len(items)-maxListed)
 }
 
 // Save writes f to path as indented JSON.
@@ -157,6 +206,7 @@ func fromReport(rep *runner.Report) Suite {
 	type key struct{ model, c string }
 	outputs := map[key]hash.Hash{}
 	seeds := map[key][]int64{}
+	errored := map[key]int{}
 	for _, r := range rep.Results {
 		k := key{r.Model, r.Case}
 		h, ok := outputs[k]
@@ -169,6 +219,9 @@ func fromReport(rep *runner.Report) Suite {
 		fmt.Fprintf(h, "%d\x00%s\x00%s\x00", r.Sample, r.Output, r.Error)
 		if r.Seed != nil {
 			seeds[k] = append(seeds[k], *r.Seed)
+		}
+		if r.Error != "" {
+			errored[k]++
 		}
 	}
 
@@ -201,6 +254,7 @@ func fromReport(rep *runner.Report) Suite {
 				Seeds:       seeds[k],
 				Fingerprint: fingerprints[c.Case],
 				Outputs:     hex.EncodeToString(outputs[k].Sum(nil)[:8]),
+				Errors:      new(errored[k]),
 			})
 		}
 		s.Models = append(s.Models, m)

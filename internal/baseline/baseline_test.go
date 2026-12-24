@@ -2,6 +2,7 @@ package baseline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -621,6 +622,144 @@ func TestLimitsMetExactly(t *testing.T) {
 			inc, _ := m.LatencyIncrease()
 			if over := inc > float64(*s.MaxLatencyIncrease); over != (extra > time.Duration(i)*time.Millisecond) {
 				t.Errorf("max_latency_increase %s with %s more: over = %v", limit, extra, over)
+			}
+		}
+	}
+}
+
+// runErrored runs testdata/errored.yaml, whose case "down" errors on every
+// sample unless healthy is set.
+func runErrored(t *testing.T, healthy bool) *runner.Report {
+	t.Helper()
+	s, err := suite.Load(filepath.Join("testdata", "errored.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := &provider.Mock{Reply: func(req provider.Request) (string, error) {
+		if !healthy && strings.Contains(req.Prompt, "Nowhere") {
+			return "", errors.New("the server at http://user:s3cret@host refused the request")
+		}
+		return req.Prompt, nil
+	}}
+	rep, err := (&runner.Runner{Providers: provider.Registry{"mock": mock}}).Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// Samples that errored the same way in the baseline and now aren't answers
+// that repeated: the case is tested, not taken as identical.
+func TestErroredSamplesAreNeverIdentical(t *testing.T) {
+	base, err := FromReports([]*runner.Report{runErrored(t, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := map[string]int{}
+	for _, c := range base.Suites[0].Models[0].Cases {
+		errs[c.Case] = *c.Errors
+	}
+	if errs["france"] != 0 || errs["down"] != 2 {
+		t.Errorf("recorded errors = %v", errs)
+	}
+	if got := base.ErrorCounts(); !slices.Equal(got, []string{"suite errored: model mock:echo 2 of 4 samples"}) {
+		t.Errorf("baseline error counts = %q", got)
+	}
+
+	cmp := Compare(base, runErrored(t, false))
+	if got := statuses(cmp); got["mock:echo/france"] != Identical || got["mock:echo/down"] != Unchanged {
+		t.Errorf("statuses = %v, want france identical and down tested", got)
+	}
+	if m := cmp.Models[0]; m.Reproducible != 1 || m.Reproduced != 1 || m.Tested != 1 {
+		t.Errorf("model = %+v, want only france reproduced and down tested", m)
+	}
+	if got, want := cmp.ErrorCounts(), "model mock:echo 2 of 4 now, 2 of 4 in the baseline"; got != want {
+		t.Errorf("error counts = %q, want %q", got, want)
+	}
+
+	// The baseline had errors and this run has none: different answers, tested.
+	cmp = Compare(base, runErrored(t, true))
+	if got := statuses(cmp); got["mock:echo/france"] != Identical || got["mock:echo/down"] != Changed {
+		t.Errorf("statuses = %v, want down changed", got)
+	}
+	if got, want := cmp.ErrorCounts(), "model mock:echo 0 of 4 now, 2 of 4 in the baseline"; got != want {
+		t.Errorf("error counts = %q, want %q", got, want)
+	}
+
+	// Neither side errored: nothing to say.
+	healthy, err := FromReports([]*runner.Report{runErrored(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Compare(healthy, runErrored(t, true)).ErrorCounts(); got != "" || len(healthy.ErrorCounts()) != 0 {
+		t.Errorf("error counts = %q, %q; want none", got, healthy.ErrorCounts())
+	}
+}
+
+// A baseline saved before evalwright recorded errors still loads and
+// compares as before, except that a case that errors now is tested, and
+// the counts say the baseline doesn't record errors.
+func TestCompareBaselineBeforeErrorCounts(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "baseline-before-error-counts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Suites[0].Models[0].Cases[1].Errors != nil {
+		t.Fatal("the old baseline has error counts")
+	}
+	cmp := Compare(base, runErrored(t, false))
+	if got := statuses(cmp); got["mock:echo/france"] != Identical || got["mock:echo/down"] != Unchanged {
+		t.Errorf("statuses = %v, want france identical, as before, and down tested", got)
+	}
+	if got, want := cmp.ErrorCounts(), "model mock:echo 2 of 4 now; the baseline doesn't record errors"; got != want {
+		t.Errorf("error counts = %q, want %q", got, want)
+	}
+	if got := base.ErrorCounts(); len(got) != 0 {
+		t.Errorf("old baseline error counts = %q, want none known", got)
+	}
+}
+
+// A case whose requests errored, now or in the baseline, is marked for
+// the WHAT CHANGED column, without changing its status.
+func TestErroredMarksCases(t *testing.T) {
+	errored, err := FromReports([]*runner.Report{runErrored(t, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy, err := FromReports([]*runner.Report{runErrored(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Load(filepath.Join("testdata", "baseline-before-error-counts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name       string
+		base       *File
+		nowHealthy bool
+		want       Status
+		wantMarked bool
+	}{
+		{"both sides errored", errored, false, Unchanged, true},
+		{"only now", healthy, false, Changed, true},
+		{"only in the baseline", errored, true, Changed, true},
+		{"neither", healthy, true, Identical, false},
+		{"old baseline, errors now", old, false, Unchanged, true},
+		// The old baseline's errors are unknown, so only this run's count.
+		{"old baseline, none now", old, true, Changed, false},
+	} {
+		cmp := Compare(tt.base, runErrored(t, tt.nowHealthy))
+		for _, c := range cmp.Cases {
+			if c.Case != "down" {
+				if c.Errored {
+					t.Errorf("%s: %s is marked as errored", tt.name, c.Case)
+				}
+				continue
+			}
+			if c.Status != tt.want || c.Errored != tt.wantMarked || len(c.Changes) != 0 {
+				t.Errorf("%s: down = %s, errored %v, changes %v; want %s, errored %v, no changes",
+					tt.name, c.Status, c.Errored, c.Changes, tt.want, tt.wantMarked)
 			}
 		}
 	}
