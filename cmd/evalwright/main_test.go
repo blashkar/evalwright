@@ -881,3 +881,57 @@ func TestVersionOf(t *testing.T) {
 		}
 	}
 }
+
+// hangingServer accepts connections and never answers.
+func hangingServer(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // or Close waits for the request
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// An Ollama server that never answers fails the checks before the run
+// within --timeout, and the model list within its own --timeout.
+func TestOllamaThatNeverAnswers(t *testing.T) {
+	t.Setenv("OLLAMA_HOST", hangingServer(t))
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "")
+	path := writeSuite(t, "name: x\nmodels: [ollama:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+
+	start := time.Now()
+	_, _, err := execute(t, "run", "-q", path, "--timeout", "200ms")
+	if err == nil || !strings.Contains(err.Error(), "the check before the run timed out after 200ms") {
+		t.Errorf("run: err = %v, want a timeout", err)
+	}
+	_, _, err = execute(t, "models", "--timeout", "200ms")
+	if err == nil || err.Error() != "listing Ollama's models timed out after 200ms" {
+		t.Errorf("models: err = %v, want a timeout", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+// A password in OLLAMA_HOST appears in no error and no file.
+func TestOllamaPasswordNotShown(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("OLLAMA_HOST", "http://user:s3cret@"+strings.TrimPrefix(down.URL, "http://"))
+	path := writeSuite(t, "name: x\nmodels: [ollama:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	junit := filepath.Join(t.TempDir(), "junit.xml")
+	stdout, stderr, err := execute(t, "run", path, "--junit", junit)
+	if err == nil || !strings.Contains(err.Error(), "is it running?") {
+		t.Fatalf("err = %v, want Ollama unreachable", err)
+	}
+	for name, text := range map[string]string{"error": err.Error(), "stdout": stdout, "stderr": stderr, "junit": readFile(t, junit)} {
+		if strings.Contains(text, "s3cret") {
+			t.Errorf("%s shows the password:\n%s", name, text)
+		}
+	}
+	_, _, err = execute(t, "models")
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("models: err = %v, want one without the password", err)
+	}
+}

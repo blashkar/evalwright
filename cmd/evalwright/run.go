@@ -303,7 +303,7 @@ func newProviders(pull bool, timeout time.Duration, log, warn io.Writer) (provid
 	}
 	return provider.Registry{
 		"mock":   &provider.Mock{},
-		"ollama": &provider.Ollama{Client: client, AutoPull: pull, Log: log},
+		"ollama": &provider.Ollama{Client: client, AutoPull: pull, Log: log, Timeout: timeout},
 		"openai": &provider.OpenAI{Client: server, Warn: warn, Timeout: timeout},
 	}, nil
 }

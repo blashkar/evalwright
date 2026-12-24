@@ -26,8 +26,7 @@ type OpenAI struct {
 	// Warn receives warnings about the configuration, such as an API key
 	// sent unencrypted. May be nil.
 	Warn io.Writer
-	// Timeout limits Prepare's request, which, unlike checking that an
-	// Ollama model is installed, is a generation that a busy or stuck
+	// Timeout limits Prepare's request, a generation that a busy or stuck
 	// server may never answer. Zero means no limit. Warm and Generate are
 	// limited by the runner instead.
 	Timeout time.Duration

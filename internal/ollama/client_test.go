@@ -38,7 +38,11 @@ func TestParseHost(t *testing.T) {
 		{in: "", want: "http://127.0.0.1:11434"},
 		{in: "localhost", want: "http://localhost:11434"},
 		{in: "192.0.2.10:8080", want: "http://192.0.2.10:8080"},
-		{in: "http://box/", want: "http://box:11434"},
+		// As with the ollama CLI, only a host without a scheme gets 11434;
+		// with a scheme, the scheme's own port applies.
+		{in: "box", want: "http://box:11434"},
+		{in: "http://box/", want: "http://box"},
+		{in: "http://box:8080", want: "http://box:8080"},
 		{in: "https://ollama.example.com", want: "https://ollama.example.com"},
 		{in: "[::1]", want: "http://[::1]:11434"},
 		{in: "ftp://box", wantErr: "scheme must be http or https"},
@@ -174,6 +178,39 @@ func TestChatCancelStopsStream(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Error("Chat did not return promptly after cancellation")
+	}
+}
+
+// A password in OLLAMA_HOST is never shown, in the host or in an error.
+func TestHostPasswordNotShown(t *testing.T) {
+	c, err := NewClient("http://user:s3cret@box:8080", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Host(); got != "http://user:xxxxx@box:8080" {
+		t.Errorf("Host() = %s", got)
+	}
+	for _, host := range []string{
+		"ftp://user:s3cret@box",       // wrong scheme
+		"http://user:s3cret@:11434",   // no host name
+		"http://user:s3cret@box:port", // not a URL
+		"http://user:s3cret@box%zz",   // not a URL
+	} {
+		_, err := NewClient(host, nil)
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("NewClient(%q) error = %v, want one without the password", host, err)
+		}
+	}
+
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+	c, err = NewClient("http://user:s3cret@"+addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Version(context.Background()); err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "is it running?") {
+		t.Errorf("error = %v, want the hint without the password", err)
 	}
 }
 

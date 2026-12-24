@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +21,11 @@ type Ollama struct {
 	AutoPull bool
 	// Log receives progress messages such as download status. May be nil.
 	Log io.Writer
+	// Timeout limits each of Prepare's requests that check the model, so a
+	// server that accepts connections but never answers fails the run
+	// instead of hanging it. A download isn't limited: it can take as long
+	// as the model is big. Zero means no limit.
+	Timeout time.Duration
 }
 
 var (
@@ -94,7 +100,11 @@ func ollamaOptions(options map[string]any) map[string]any {
 // AutoPull is set, downloads it when it isn't. It returns the model's
 // digest, size and quantization, and the server's version.
 func (o *Ollama) Prepare(ctx context.Context, model string, _ map[string]any) (ModelInfo, error) {
-	show, err := o.Client.Show(ctx, model)
+	var show *ollama.ShowResponse
+	err := o.check(ctx, func(ctx context.Context) (err error) {
+		show, err = o.Client.Show(ctx, model)
+		return err
+	})
 	if err != nil {
 		switch {
 		case !ollama.IsNotFound(err):
@@ -105,7 +115,11 @@ func (o *Ollama) Prepare(ctx context.Context, model string, _ map[string]any) (M
 		if err := o.pull(ctx, model); err != nil {
 			return ModelInfo{}, fmt.Errorf("pulling %s: %w", model, err)
 		}
-		if show, err = o.Client.Show(ctx, model); err != nil {
+		err = o.check(ctx, func(ctx context.Context) (err error) {
+			show, err = o.Client.Show(ctx, model)
+			return err
+		})
+		if err != nil {
 			return ModelInfo{}, err
 		}
 	}
@@ -117,7 +131,11 @@ func (o *Ollama) Prepare(ctx context.Context, model string, _ map[string]any) (M
 	}
 
 	// /api/show doesn't report the digest; the list of installed models does.
-	models, err := o.Client.List(ctx)
+	var models []ollama.Model
+	err = o.check(ctx, func(ctx context.Context) (err error) {
+		models, err = o.Client.List(ctx)
+		return err
+	})
 	if err != nil {
 		return ModelInfo{}, err
 	}
@@ -128,12 +146,31 @@ func (o *Ollama) Prepare(ctx context.Context, model string, _ map[string]any) (M
 		}
 	}
 
-	version, err := o.Client.Version(ctx)
+	var version string
+	err = o.check(ctx, func(ctx context.Context) (err error) {
+		version, err = o.Client.Version(ctx)
+		return err
+	})
 	if err != nil {
 		return ModelInfo{}, err
 	}
 	info.Engine = "ollama " + version
 	return info, nil
+}
+
+// check runs one of Prepare's requests, limited by Timeout.
+func (o *Ollama) check(ctx context.Context, request func(context.Context) error) error {
+	if o.Timeout <= 0 {
+		return request(ctx)
+	}
+	limited, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	err := request(limited)
+	// Only this limit's own expiry is a timeout; Ctrl-C stays a cancellation.
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("the check before the run timed out after %s", o.Timeout)
+	}
+	return err
 }
 
 // parseParameters reads a model's default options from /api/show, one
