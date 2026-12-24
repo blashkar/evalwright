@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
@@ -127,6 +128,13 @@ func Load(path string) (*File, error) {
 	}
 	if len(f.Suites) == 0 {
 		return nil, errors.New(path + ": baseline has no suites")
+	}
+	// Suites are looked up by name, so a second suite with the same name
+	// would never be compared with.
+	for i, s := range f.Suites {
+		if slices.ContainsFunc(f.Suites[i+1:], func(o Suite) bool { return o.Name == s.Name }) {
+			return nil, fmt.Errorf("%s: baseline has more than one suite named %q, so only the first was ever compared with; give each suite its own name and save a new baseline", path, s.Name)
+		}
 	}
 	return &f, nil
 }
