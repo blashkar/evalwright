@@ -164,7 +164,9 @@ func (m ModelResult) LatencyIncrease() (float64, bool) {
 	if m.LatencyP50 < time.Millisecond || m.BaseLatencyP50 < time.Millisecond {
 		return 0, false
 	}
-	return float64(m.LatencyP50)/float64(m.BaseLatencyP50) - 1, true
+	// The difference, not the ratio minus 1, so an increase of exactly 10%
+	// is the float nearest to 0.1, as max_latency_increase 10% is.
+	return float64(m.LatencyP50-m.BaseLatencyP50) / float64(m.BaseLatencyP50), true
 }
 
 // Comparison compares one suite's run with its baseline.

@@ -97,11 +97,22 @@ type Percent float64
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (p *Percent) UnmarshalYAML(n *yaml.Node) error {
 	num, ok := strings.CutSuffix(strings.TrimSpace(n.Value), "%")
-	f, err := strconv.ParseFloat(strings.TrimSpace(num), 64)
+	num = strings.TrimSpace(num)
+	f, err := strconv.ParseFloat(num, 64)
 	if n.Kind != yaml.ScalarNode || !ok || err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Errorf("line %d: want a percentage like \"80%%\", got %q", n.Line, n.Value)
 	}
+	// 99.9/100 is 0.9990000000000001, one step above 999/1000, so a run
+	// that passed 999 of 1000 would miss min_pass_rate 99.9%. Moving the
+	// decimal point in the text instead, by parsing "99.9e-2", gives the
+	// float nearest to 0.999, which 999/1000 is too. A number already
+	// written with an exponent or in hex keeps the division.
 	*p = Percent(f / 100)
+	if !strings.ContainsAny(num, "eEpPxX") {
+		if exact, err := strconv.ParseFloat(num+"e-2", 64); err == nil {
+			*p = Percent(exact)
+		}
+	}
 	return nil
 }
 
@@ -265,11 +276,23 @@ func nullVars(name string, v any) []string {
 	case map[string]any:
 		var out []string
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			inner := k
-			if name != "" {
-				inner = name + "." + k
-			}
-			out = append(out, nullVars(inner, v[k])...)
+			out = append(out, nullVars(joinName(name, k), v[k])...)
+		}
+		return out
+	case map[any]any:
+		// YAML gives this type when a map has a key that isn't a string,
+		// such as {1: x, b: ~}; the template still reads .b from it.
+		keys := make([]string, 0, len(v))
+		byName := map[string]any{}
+		for k, e := range v {
+			key := fmt.Sprint(k)
+			keys = append(keys, key)
+			byName[key] = e
+		}
+		slices.Sort(keys)
+		var out []string
+		for _, k := range keys {
+			out = append(out, nullVars(joinName(name, k), byName[k])...)
 		}
 		return out
 	case []any:
@@ -280,6 +303,14 @@ func nullVars(name string, v any) []string {
 		return out
 	}
 	return nil
+}
+
+// joinName returns the name of key inside the var called name.
+func joinName(name, key string) string {
+	if name == "" {
+		return key
+	}
+	return name + "." + key
 }
 
 // tokenLimitOptions are the names of the limit on an answer's length:

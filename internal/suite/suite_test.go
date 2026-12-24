@@ -124,6 +124,11 @@ func TestParseErrors(t *testing.T) {
 			`case "c": var user.name has no value`,
 		},
 		{
+			"null var in a map with a key that isn't a string",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.a.b}}\"\ncases: [{name: c, vars: {a: {1: x, b: ~}}, assert: [{contains: a}]}]\n",
+			`case "c": var a.b has no value`,
+		},
+		{
 			"null var in a list",
 			"name: x\nmodels: [m:a]\nprompt: \"{{range .items}}{{.}}{{end}}\"\ncases: [{name: c, vars: {items: [a, null]}, assert: [{contains: a}]}]\n",
 			`case "c": var items[1] has no value`,
@@ -371,5 +376,26 @@ func TestAssertCanonical(t *testing.T) {
 	}
 	if c := parse("      - contains: \"14 days\"\n      - max_length: 500\n"); c[0] == a[0] {
 		t.Error("a changed check has the same canonical form")
+	}
+}
+
+// A percentage is the float nearest to the fraction it writes, so 99.9% is
+// exactly what 999 of 1000 is, not one step above it.
+func TestPercentIsExact(t *testing.T) {
+	src := "name: x\nmodels: [m:a]\nprompt: p\ncases: [{assert: [{contains: a}]}]\nmin_pass_rate: "
+	for i := 1; i < 1000; i++ {
+		limit := fmt.Sprintf("%d.%d%%", i/10, i%10)
+		s, err := Parse(strings.NewReader(src+limit+"\n"), "test.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := float64(*s.MinPassRate), float64(i)/1000; got != want {
+			t.Errorf("%s = %v, want %v", limit, got, want)
+		}
+	}
+	// Written with an exponent, a percentage is still read.
+	s, err := Parse(strings.NewReader(src+"5e1%\n"), "test.yaml")
+	if err != nil || *s.MinPassRate != 0.5 {
+		t.Errorf("5e1%% = %v, %v; want 0.5", s, err)
 	}
 }
