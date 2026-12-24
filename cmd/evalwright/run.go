@@ -83,22 +83,11 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	if err != nil {
 		return err
 	}
-	if opts.saveBaseline != "" {
-		// Checked now rather than after a run that may take an hour.
-		if fi, err := os.Stat(filepath.Dir(opts.saveBaseline)); err != nil || !fi.IsDir() {
-			return fmt.Errorf("--save-baseline: folder %s doesn't exist", filepath.Dir(opts.saveBaseline))
-		}
-	}
-	if err := checkJUnitPath(opts); err != nil {
+	if err := checkPaths(opts); err != nil {
 		return err
 	}
 	var base *baseline.File
 	if opts.baseline != "" {
-		if sameFile(opts.baseline, opts.saveBaseline) {
-			// Overwriting the baseline on every run would accept each
-			// regression as the new normal.
-			return errors.New("--baseline and --save-baseline name the same file; save a new baseline in a separate run once you've reviewed the results")
-		}
 		if base, err = baseline.Load(opts.baseline); err != nil {
 			return err
 		}
@@ -132,12 +121,20 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	// last suite is reported in seconds rather than after the others have run.
 	suites := make([]*suite.Suite, 0, len(paths))
 	var loadErrs []error
+	named := map[string]string{} // suite name → the file that has it
 	for _, path := range paths {
 		s, err := suite.Load(path)
 		if err != nil {
 			loadErrs = append(loadErrs, err)
 			continue
 		}
+		// Results and baselines are kept by suite name, so a second suite
+		// with the same name would be compared with the first one's baseline.
+		if other, ok := named[s.Name]; ok {
+			loadErrs = append(loadErrs, fmt.Errorf("%s: suite name %q is also used by %s; give each suite its own name", path, s.Name, other))
+			continue
+		}
+		named[s.Name] = path
 		if len(models) > 0 {
 			s.Models = models
 		}
@@ -257,10 +254,25 @@ func cleanModels(models []string) ([]string, error) {
 	return out, nil
 }
 
-// sameFile reports whether paths a and b name the same file.
+// sameFile reports whether paths a and b name the same file: the same
+// path, or the same file reached another way, such as through a symbolic
+// link or, on a file system that ignores case, with different case.
 func sameFile(a, b string) bool {
 	if a == "" || b == "" {
 		return false
+	}
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	// Files that don't exist yet are the same if their folders are.
+	if filepath.Base(a) == filepath.Base(b) {
+		da, errA := os.Stat(filepath.Dir(a))
+		db, errB := os.Stat(filepath.Dir(b))
+		if errA == nil && errB == nil {
+			return os.SameFile(da, db)
+		}
 	}
 	absA, errA := filepath.Abs(a)
 	absB, errB := filepath.Abs(b)
@@ -288,21 +300,33 @@ func newProviders(pull bool, timeout time.Duration, log, warn io.Writer) (provid
 	}, nil
 }
 
-// checkJUnitPath finds a --junit path that can't work before a run that may
-// take an hour, rather than after it.
-func checkJUnitPath(opts runOptions) error {
-	if opts.junit == "" {
-		return nil
+// checkPaths finds file flags that can't work, before a run that may take
+// an hour: two that name the same file, so that one file would overwrite
+// the other, or a file to write in a folder that doesn't exist.
+func checkPaths(opts runOptions) error {
+	files := []struct{ flag, path string }{
+		{"--junit", opts.junit}, {"--output", opts.outPath}, {"--save-baseline", opts.saveBaseline}, {"--baseline", opts.baseline},
 	}
-	for _, other := range []struct{ flag, path string }{
-		{"--output", opts.outPath}, {"--baseline", opts.baseline}, {"--save-baseline", opts.saveBaseline},
-	} {
-		if sameFile(opts.junit, other.path) {
-			return fmt.Errorf("--junit and %s name the same file", other.flag)
+	for i, a := range files {
+		for _, b := range files[i+1:] {
+			if !sameFile(a.path, b.path) {
+				continue
+			}
+			if a.flag == "--save-baseline" && b.flag == "--baseline" {
+				// Overwriting the baseline on every run would accept each
+				// regression as the new normal.
+				return errors.New("--baseline and --save-baseline name the same file; save a new baseline in a separate run once you've reviewed the results")
+			}
+			return fmt.Errorf("%s and %s name the same file", a.flag, b.flag)
 		}
 	}
-	if fi, err := os.Stat(filepath.Dir(opts.junit)); err != nil || !fi.IsDir() {
-		return fmt.Errorf("--junit: folder %s doesn't exist", filepath.Dir(opts.junit))
+	for _, f := range files[:3] { // the files evalwright writes
+		if f.path == "" {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Dir(f.path)); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s: folder %s doesn't exist", f.flag, filepath.Dir(f.path))
+		}
 	}
 	return nil
 }

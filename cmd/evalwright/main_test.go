@@ -400,7 +400,12 @@ func TestRunOutputKeptWhenSuitesDontLoad(t *testing.T) {
 func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
 	dir := t.TempDir()
 	junit := filepath.Join(dir, "junit.xml")
-	_, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--junit", junit, "-o", filepath.Join(dir, "nope", "r.json"))
+	// A folder in the way can't be found before the run, unlike a missing one.
+	in := filepath.Join(dir, "r.json")
+	if err := os.Mkdir(in, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--junit", junit, "-o", in)
 	if err == nil || errors.Is(err, errSuiteFailed) {
 		t.Errorf("err = %v, want the failed write", err)
 	}
@@ -409,22 +414,62 @@ func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
 	}
 }
 
-func TestRunJUnitBadPaths(t *testing.T) {
+// Paths that can't work are reported before anything runs: one file would
+// overwrite another, for example the baseline with results, or a folder
+// to write in doesn't exist.
+func TestRunBadPaths(t *testing.T) {
 	dir := t.TempDir()
 	same := filepath.Join(dir, "same")
+	// An existing baseline, and another name for it.
+	base, link := filepath.Join(dir, "base.json"), filepath.Join(dir, "link.json")
+	if err := os.WriteFile(base, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+	// A folder reached through a link, for files that don't exist yet.
+	sub, subLink := filepath.Join(dir, "sub"), filepath.Join(dir, "sublink")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, subLink); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder"},
+		{[]string{"-o", filepath.Join(dir, "nope", "r.json")}, "--output: folder"},
+		{[]string{"--save-baseline", filepath.Join(dir, "nope", "b.json")}, "--save-baseline: folder"},
 		{[]string{"--junit", same, "-o", same}, "--junit and --output name the same file"},
 		{[]string{"--junit", same, "--baseline", same}, "--junit and --baseline name the same file"},
 		{[]string{"--junit", same, "--save-baseline", same}, "--junit and --save-baseline name the same file"},
+		{[]string{"-o", same, "--baseline", same}, "--output and --baseline name the same file"},
+		{[]string{"-o", same, "--save-baseline", same}, "--output and --save-baseline name the same file"},
+		{[]string{"--save-baseline", same, "--baseline", same}, "--baseline and --save-baseline name the same file"},
+		{[]string{"-o", link, "--baseline", base}, "--output and --baseline name the same file"},
+		{[]string{"-o", filepath.Join(subLink, "r.json"), "--junit", filepath.Join(sub, "r.json")}, "--junit and --output name the same file"},
 	} {
 		_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml"}, tt.args...)...)
 		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(stderr, "▶") {
 			t.Errorf("%v: err = %v, want %q before anything runs", tt.args, err, tt.want)
 		}
+	}
+	if got := readFile(t, base); got != "{}" {
+		t.Errorf("baseline = %q, want it untouched", got)
+	}
+}
+
+// Results and baselines are kept by suite name, so two suites with one
+// name in a run would be compared with each other's baseline.
+func TestRunRejectsRepeatedSuiteName(t *testing.T) {
+	src := "name: same\nmodels: [mock:a]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
+	first, second := writeSuite(t, src), writeSuite(t, src)
+	_, stderr, err := execute(t, "run", first, second)
+	if err == nil || !strings.Contains(err.Error(), `suite name "same" is also used by `+first) || strings.Contains(stderr, "▶") {
+		t.Errorf("err = %v, want the repeated name, before anything runs", err)
 	}
 }
 

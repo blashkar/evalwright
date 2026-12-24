@@ -109,13 +109,14 @@ func TestSaveAndLoad(t *testing.T) {
 func TestLoadRejectsBadFiles(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"not a baseline file":     `[1, 2]`,
-		"no version":              `{"suites": []}`,
-		"newer than this":         `{"version": 99, "suites": [{"name": "s"}]}`,
-		"baseline has no suites":  `{"version": 1}`,
-		"no such file or directo": "",
+		"not a baseline file":             `[1, 2]`,
+		"no version":                      `{"suites": []}`,
+		"newer than this":                 `{"version": 99, "suites": [{"name": "s"}]}`,
+		"baseline has no suites":          `{"version": 1}`,
+		"more than one suite named \"s\"": `{"version": 1, "suites": [{"name": "s"}, {"name": "t"}, {"name": "s"}]}`,
+		"no such file or directo":         "",
 	} {
-		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		path := filepath.Join(dir, strings.NewReplacer(" ", "-", `"`, "").Replace(name))
 		if content != "" {
 			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 				t.Fatal(err)
