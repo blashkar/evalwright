@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -116,7 +117,6 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"newer than this":        `{"version": 99, "suites": [{"name": "s"}]}`,
 		"baseline has no suites": `{"version": 1}`,
 		"baseline has more than one suite named \"s\", so only the first was ever compared with; give each suite its own name and save a new baseline": `{"version": 1, "suites": [{"name": "s"}, {"name": "t"}, {"name": "s"}]}`,
-		"no such file or directo": "",
 	} {
 		files++
 		path := filepath.Join(dir, fmt.Sprintf("file%d", files))
@@ -128,6 +128,10 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: error = %v", name, err)
 		}
+	}
+	// The system's own words for a missing file differ, so check its kind.
+	if _, err := Load(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing file: error = %v, want one that it doesn't exist", err)
 	}
 }
 

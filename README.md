@@ -72,7 +72,7 @@ docker compose run --rm evalwright run my-suite.yaml   # any suite in this folde
 docker compose down                                    # stop Ollama; downloaded models are kept in a volume
 ```
 
-Run these commands in the clone. Its folder is mounted at `/work`, so suites must be inside it, and paths are relative to it; `-o` results and baselines are written there too. Ollama in a container runs on the CPU (on macOS it can't reach the GPU), so small models like llama3.2:3b work well and large ones are slow. If Ollama is installed on your machine, you can still run evalwright in Docker and use it:
+Run these commands in the clone. Its folder is mounted at `/work`, so suites must be inside it, and paths are relative to it; `-o` results, `--junit` files and baselines are written there too. On Linux, the container runs as an unprivileged user that can't write to your folder, so add `--user "$(id -u):$(id -g)"` to `docker compose run` when a run writes files, for example `docker compose run --rm --user "$(id -u):$(id -g)" evalwright run examples/quickstart.yaml -o results.json`. Docker Desktop (macOS, Windows) doesn't need it. Ollama in a container runs on the CPU (on macOS it can't reach the GPU), so small models like llama3.2:3b work well and large ones are slow. If Ollama is installed on your machine, you can still run evalwright in Docker and use it:
 
 ```sh
 docker compose run --rm --no-deps -e OLLAMA_HOST=http://host.docker.internal:11434 evalwright

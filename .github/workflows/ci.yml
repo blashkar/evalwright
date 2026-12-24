@@ -23,6 +23,21 @@ jobs:
         with:
           version: v2.15.0
 
+  # The release ships macOS and Windows binaries, so the tests run there too.
+  # Lint and the race detector's slower run stay on Linux above.
+  test-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -43,10 +58,19 @@ jobs:
           # Exit 1 means the run worked and some checks failed, which a tiny
           # model does; only 2 (couldn't run) or 130 fail this job.
           set +e
-          docker compose run --rm evalwright run examples/quickstart.yaml --pull -m ollama:smollm2:135m
+          # As the README says, on Linux the container runs as the folder's
+          # owner to write files to it.
+          docker compose run --rm --user "$(id -u):$(id -g)" evalwright run examples/quickstart.yaml --pull -m ollama:smollm2:135m \
+            -o results.json --junit junit.xml --save-baseline baseline.json
           code=$?
           echo "evalwright exited with $code"
-          [ "$code" -le 1 ]
+          [ "$code" -le 1 ] || exit 1
+          # Each file is written to this folder, readable, and owned by the
+          # user who runs compose, not by the container's own user.
+          for f in results.json junit.xml baseline.json; do
+            test -s "$f" && test -r "$f" || { echo "$f is missing or empty"; exit 1; }
+            [ "$(stat -c %u "$f")" = "$(id -u)" ] || { echo "$f is owned by $(stat -c %u "$f"), not $(id -u)"; exit 1; }
+          done
       - name: Run the same suite through Ollama's OpenAI-compatible /v1
         run: |
           # The step above pulled the model. No key: Ollama's /v1 needs none.
