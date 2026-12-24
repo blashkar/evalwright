@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -16,7 +17,8 @@ import (
 )
 
 func newModelsCmd() *cobra.Command {
-	return &cobra.Command{
+	var timeout time.Duration
+	cmd := &cobra.Command{
 		Use:   "models",
 		Short: "List the models you can use, as you'd write them in a suite",
 		Long: "List the models installed in Ollama and, if " + openai.BaseURLEnv +
@@ -28,7 +30,9 @@ func newModelsCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if err := listOllama(cmd.Context(), out); err != nil {
+			if err := withTimeout(cmd.Context(), timeout, "listing Ollama's models", func(ctx context.Context) error {
+				return listOllama(ctx, out)
+			}); err != nil {
 				if server == nil {
 					return err
 				}
@@ -40,9 +44,30 @@ func newModelsCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Fprintln(out)
-			return listOpenAI(cmd.Context(), out, server)
+			return withTimeout(cmd.Context(), timeout, "listing the OpenAI-compatible server's models", func(ctx context.Context) error {
+				return listOpenAI(ctx, out, server)
+			})
 		},
 	}
+	// A server that accepts connections but never answers would otherwise
+	// make the command hang.
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "time limit for each server's list of models (0 for no limit)")
+	return cmd
+}
+
+// withTimeout runs list with ctx limited to timeout, and says what timed
+// out if the limit is reached. A timeout of 0 means no limit, as for run.
+func withTimeout(ctx context.Context, timeout time.Duration, what string, list func(context.Context) error) error {
+	if timeout <= 0 {
+		return list(ctx)
+	}
+	limited, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := list(limited)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("%s timed out after %s", what, timeout)
+	}
+	return err
 }
 
 func listOllama(ctx context.Context, out io.Writer) error {

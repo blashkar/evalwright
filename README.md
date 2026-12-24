@@ -109,13 +109,13 @@ cases:
 
 A suite file holds one suite: content after a `---` line is an error rather than ignored. A var with no value (`q:` with nothing after it), even inside a map or list, is an error naming the case and var; write `q: ""` for an empty one.
 
-More in [`examples/`](examples). `evalwright models` lists your installed models in the `provider:model` form a suite expects.
+More in [`examples/`](examples). `evalwright models` lists your installed models in the `provider:model` form a suite expects; `--timeout` (default 30s, 0 for no limit) limits how long it waits for each server.
 
 ### Providers
 
 | Provider | Example | Notes |
 |---|---|---|
-| `ollama` | `ollama:llama3.2:3b` | Talks to `$OLLAMA_HOST` (default `http://127.0.0.1:11434`). Responses are streamed, so Ctrl-C stops generation immediately. |
+| `ollama` | `ollama:llama3.2:3b` | Talks to `$OLLAMA_HOST` (default `http://127.0.0.1:11434`), read as the ollama CLI reads it: a host without a scheme gets port 11434, and one with `http://` or `https://` gets that scheme's port unless it names one. Responses are streamed, so Ctrl-C stops generation immediately. |
 | `openai` | `openai:tiny-model` | Talks to an OpenAI-compatible server at `$EVALWRIGHT_OPENAI_BASE_URL`. See [OpenAI-compatible servers](#openai-compatible-servers). |
 | `mock` | `mock:echo` | Returns the prompt unchanged. For trying evalwright offline and for tests. |
 
@@ -211,7 +211,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | Flag | Default | |
 |---|---|---|
 | `-p, --parallel` | 1 | Requests sent to a model at once. See below before raising it. |
-| `--timeout` | 5m | Time limit per request and per model load. A request timeout fails that case only; a load timeout fails that model's cases only. |
+| `--timeout` | 5m | Time limit per request and per model load, and for each check before the run (such as whether an Ollama model is installed; a `--pull` download isn't limited). A request timeout fails that case only; a load timeout fails that model's cases only; a check that times out stops the run before any case runs. |
 | `--pull` | off | Download models that aren't installed. |
 | `-o, --output` | | Also save full results, including every output, as JSON. |
 | `--junit` | | Also save results as JUnit XML, which CI systems show as a test report. See [JUnit reports](#junit-reports). |

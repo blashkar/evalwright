@@ -38,7 +38,11 @@ func TestParseHost(t *testing.T) {
 		{in: "", want: "http://127.0.0.1:11434"},
 		{in: "localhost", want: "http://localhost:11434"},
 		{in: "192.0.2.10:8080", want: "http://192.0.2.10:8080"},
-		{in: "http://box/", want: "http://box:11434"},
+		// As with the ollama CLI, only a host without a scheme gets 11434;
+		// with a scheme, the scheme's own port applies.
+		{in: "box", want: "http://box:11434"},
+		{in: "http://box/", want: "http://box"},
+		{in: "http://box:8080", want: "http://box:8080"},
 		{in: "https://ollama.example.com", want: "https://ollama.example.com"},
 		{in: "[::1]", want: "http://[::1]:11434"},
 		{in: "ftp://box", wantErr: "scheme must be http or https"},
@@ -46,7 +50,7 @@ func TestParseHost(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
-			u, err := parseHost(tt.in)
+			u, _, err := parseHost(tt.in)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
@@ -174,6 +178,71 @@ func TestChatCancelStopsStream(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Error("Chat did not return promptly after cancellation")
+	}
+}
+
+// A password in OLLAMA_HOST is never shown, in the host or in an error.
+func TestHostPasswordNotShown(t *testing.T) {
+	c, err := NewClient("http://user:s3cret@box:8080", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Host(); got != "http://user:xxxxx@box:8080" {
+		t.Errorf("Host() = %s", got)
+	}
+	for _, host := range []string{
+		"ftp://user:s3cret@box",       // wrong scheme
+		"http://user:s3cret@:11434",   // no host name
+		"http://user:s3cret@box:port", // not a URL
+		"http://user:s3cret@box%zz",   // not a URL
+		"http://user:s3cret/x@box:1",  // not a URL, with "/" in the password
+		"http://user:s3cret#x@box:1",  // with "#"
+		"http://user:s3cret?x@box:1",  // with "?"
+	} {
+		_, err := NewClient(host, nil)
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("NewClient(%q) error = %v, want one without the password", host, err)
+		}
+	}
+
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+	c, err = NewClient("http://user:s3cret@"+addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Version(context.Background()); err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "is it running?") {
+		t.Errorf("error = %v, want the hint without the password", err)
+	}
+}
+
+// Earlier versions added 11434 to a host given with a scheme and no port.
+// If such a host can't be reached, the message says which port was used.
+func TestConnectionRefusedNamesSchemePort(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	for host, want := range map[string]string{
+		"http://box":     "OLLAMA_HOST names no port, so the scheme's port 80 is used; add :11434 if Ollama listens there",
+		"https://box":    "OLLAMA_HOST names no port, so the scheme's port 443 is used",
+		"box":            "",
+		"http://box:123": "",
+	} {
+		c, err := NewClient(host, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.base.Host = addr // where nothing listens, so the request is refused
+		c.base.Scheme = "http"
+		_, err = c.Version(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "is it running?") {
+			t.Fatalf("%s: error = %v, want Ollama unreachable", host, err)
+		}
+		if got := strings.Contains(err.Error(), "names no port"); got != (want != "") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want hint %q", host, err, want)
+		}
 	}
 }
 

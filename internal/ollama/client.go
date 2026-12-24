@@ -28,13 +28,18 @@ const DefaultHost = "http://127.0.0.1:11434"
 type Client struct {
 	base *url.URL
 	http *http.Client
+	// schemePort is the port used when the host was given with a scheme
+	// and no port, "80" or "443", rather than Ollama's 11434; otherwise "".
+	schemePort string
 }
 
 // NewClient returns a client for the server at host, which may omit the
 // scheme and port ("localhost", "192.0.2.10:11434", "https://ollama.example").
+// As with the ollama CLI, a host without a scheme defaults to port 11434,
+// and one with a scheme to that scheme's port, 80 or 443.
 // An empty host means DefaultHost. If httpClient is nil, http.DefaultClient is used.
 func NewClient(host string, httpClient *http.Client) (*Client, error) {
-	u, err := parseHost(host)
+	u, schemePort, err := parseHost(host)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +48,7 @@ func NewClient(host string, httpClient *http.Client) (*Client, error) {
 		// Callers bound each request with a context instead.
 		httpClient = http.DefaultClient
 	}
-	return &Client{base: u, http: httpClient}, nil
+	return &Client{base: u, http: httpClient, schemePort: schemePort}, nil
 }
 
 // FromEnv returns a client for the server named by $OLLAMA_HOST, the same
@@ -52,35 +57,60 @@ func FromEnv() (*Client, error) {
 	return NewClient(os.Getenv("OLLAMA_HOST"), nil)
 }
 
-// Host returns the server's base URL.
+// Host returns the server's base URL, with any password replaced, so it
+// can be shown.
 func (c *Client) Host() string {
-	return c.base.String()
+	return c.base.Redacted()
 }
 
-func parseHost(s string) (*url.URL, error) {
+// parseHost returns the base URL for host and, if host has a scheme and
+// no port, the scheme's port that is used.
+func parseHost(s string) (_ *url.URL, schemePort string, _ error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		s = DefaultHost
 	}
-	if !strings.Contains(s, "://") {
+	schemeGiven := strings.Contains(s, "://")
+	if !schemeGiven {
 		s = "http://" + s
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Ollama host %q: %w", s, err)
+		// The message names the host without its password, if it has one,
+		// and leaves out url.Parse's error, which quotes the host in full.
+		return nil, "", fmt.Errorf("invalid Ollama host %q: not a URL", redact(s))
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("invalid Ollama host %q: scheme must be http or https", s)
+		return nil, "", fmt.Errorf("invalid Ollama host %q: scheme must be http or https", u.Redacted())
 	}
 	if u.Hostname() == "" {
-		return nil, fmt.Errorf("invalid Ollama host %q: missing host name", s)
+		return nil, "", fmt.Errorf("invalid Ollama host %q: missing host name", u.Redacted())
 	}
-	// Like the ollama CLI, a plain http host without a port means Ollama's default port.
-	if u.Port() == "" && u.Scheme == "http" {
+	// Like the ollama CLI, only a host written without a scheme gets
+	// Ollama's port; with one, the scheme's own port applies.
+	if u.Port() == "" && !schemeGiven {
 		u.Host = net.JoinHostPort(u.Hostname(), "11434")
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
-	return u, nil
+	if u.Port() == "" {
+		schemePort = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u, schemePort, nil
+}
+
+// redact returns host with everything between "://" and the last "@"
+// replaced, for a host url.Parse can't read and so can't redact. The last
+// "@" in the whole string, because a password url.Parse can't read may
+// itself hold "/", "?" or "#", which would otherwise end the search early.
+func redact(host string) string {
+	scheme, rest, ok := strings.Cut(host, "://")
+	if !ok {
+		return host
+	}
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		rest = "xxxxx" + rest[at:]
+	}
+	return scheme + "://" + rest
 }
 
 // APIError is an error reported by the Ollama server.
@@ -125,7 +155,13 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
-			return nil, fmt.Errorf("cannot reach Ollama at %s; is it running? Start it with `ollama serve` or set OLLAMA_HOST: %w", c.base, err)
+			hint := ""
+			if c.schemePort != "" {
+				// Earlier versions added 11434 to such a host, so a setting
+				// that used to work may now reach the wrong port.
+				hint = fmt.Sprintf(". OLLAMA_HOST names no port, so the scheme's port %s is used; add :11434 if Ollama listens there", c.schemePort)
+			}
+			return nil, fmt.Errorf("cannot reach Ollama at %s; is it running? Start it with `ollama serve` or set OLLAMA_HOST%s: %w", c.Host(), hint, err)
 		}
 		return nil, err
 	}

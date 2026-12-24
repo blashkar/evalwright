@@ -881,3 +881,98 @@ func TestVersionOf(t *testing.T) {
 		}
 	}
 }
+
+// hangingServer accepts connections and never answers.
+func hangingServer(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // or Close waits for the request
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// An Ollama server that never answers fails the checks before the run
+// within --timeout, and the model list within its own --timeout.
+func TestOllamaThatNeverAnswers(t *testing.T) {
+	t.Setenv("OLLAMA_HOST", hangingServer(t))
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "")
+	path := writeSuite(t, "name: x\nmodels: [ollama:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+
+	start := time.Now()
+	_, _, err := execute(t, "run", "-q", path, "--timeout", "200ms")
+	if err == nil || !strings.Contains(err.Error(), "the check before the run timed out after 200ms") {
+		t.Errorf("run: err = %v, want a timeout", err)
+	}
+	_, _, err = execute(t, "models", "--timeout", "200ms")
+	if err == nil || err.Error() != "listing Ollama's models timed out after 200ms" {
+		t.Errorf("models: err = %v, want a timeout", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+// A password in OLLAMA_HOST appears in no error and no file.
+func TestOllamaPasswordNotShown(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("OLLAMA_HOST", "http://user:s3cret@"+strings.TrimPrefix(down.URL, "http://"))
+	path := writeSuite(t, "name: x\nmodels: [ollama:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	junit := filepath.Join(t.TempDir(), "junit.xml")
+	stdout, stderr, err := execute(t, "run", path, "--junit", junit)
+	if err == nil || !strings.Contains(err.Error(), "is it running?") {
+		t.Fatalf("err = %v, want Ollama unreachable", err)
+	}
+	for name, text := range map[string]string{"error": err.Error(), "stdout": stdout, "stderr": stderr, "junit": readFile(t, junit)} {
+		if strings.Contains(text, "s3cret") {
+			t.Errorf("%s shows the password:\n%s", name, text)
+		}
+	}
+	_, _, err = execute(t, "models")
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("models: err = %v, want one without the password", err)
+	}
+}
+
+// A password in EVALWRIGHT_OPENAI_BASE_URL is refused before anything
+// runs, and appears in no message and no file.
+func TestOpenAIBaseURLPasswordNotShown(t *testing.T) {
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "http://user:s3cret@127.0.0.1:9/v1")
+	path := writeSuite(t, "name: x\nmodels: [openai:m]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	dir := t.TempDir()
+	results, junit := filepath.Join(dir, "results.json"), filepath.Join(dir, "junit.xml")
+	stdout, stderr, err := execute(t, "run", path, "-o", results, "--junit", junit)
+	if err == nil || !strings.Contains(err.Error(), "it contains credentials") {
+		t.Fatalf("err = %v, want the URL refused", err)
+	}
+	for name, text := range map[string]string{"error": err.Error(), "stdout": stdout, "stderr": stderr} {
+		if strings.Contains(text, "s3cret") {
+			t.Errorf("%s shows the password:\n%s", name, text)
+		}
+	}
+	// Refused before anything runs, so neither file is written.
+	for _, f := range []string{results, junit} {
+		if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: stat error = %v, want no file", f, err)
+		}
+	}
+	if _, _, err := execute(t, "models"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("models: err = %v, want the URL refused without the password", err)
+	}
+}
+
+// models --timeout 0 means no limit, as it does for run.
+func TestModelsTimeoutZeroMeansNoLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[{"name":"m:latest"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OLLAMA_HOST", srv.URL)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", "")
+	stdout, _, err := execute(t, "models", "--timeout", "0")
+	if err != nil || !strings.Contains(stdout, "ollama:m:latest") {
+		t.Errorf("err = %v, stdout = %q; want the list", err, stdout)
+	}
+}

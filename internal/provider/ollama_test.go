@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,6 +231,77 @@ func TestOllamaPrepare(t *testing.T) {
 			if !strings.Contains(log.String(), want) {
 				t.Errorf("log missing %q:\n%s", want, log.String())
 			}
+		}
+	})
+}
+
+// Each check before a run is limited by Timeout, so a server that accepts
+// connections but never answers fails the run instead of hanging it. A
+// download isn't limited.
+func TestOllamaPrepareTimeout(t *testing.T) {
+	const limit = 100 * time.Millisecond
+	// server answers every request, except that hang never answers and
+	// pullFor makes a download take that long.
+	server := func(t *testing.T, hang string, pullFor time.Duration) *ollama.Client {
+		var installed atomic.Bool // the server answers on another goroutine
+		installed.Store(pullFor == 0)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body) // or the server's Close waits for it
+			if r.URL.Path == hang {
+				<-r.Context().Done()
+				return
+			}
+			switch r.URL.Path {
+			case "/api/show":
+				if !installed.Load() {
+					http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+					return
+				}
+				fmt.Fprint(w, `{"details":{"family":"llama"}}`)
+			case "/api/pull":
+				time.Sleep(pullFor)
+				installed.Store(true)
+				fmt.Fprint(w, `{"status":"success"}`)
+			case "/api/tags":
+				fmt.Fprint(w, `{"models":[]}`)
+			case "/api/version":
+				fmt.Fprint(w, `{"version":"0.32.15"}`)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		client, err := ollama.NewClient(srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+
+	for _, hang := range []string{"/api/show", "/api/tags", "/api/version"} {
+		t.Run(hang, func(t *testing.T) {
+			start := time.Now()
+			_, err := (&Ollama{Client: server(t, hang, 0), Timeout: limit}).Prepare(context.Background(), "m", nil)
+			if err == nil || err.Error() != "the check before the run timed out after 100ms" {
+				t.Errorf("error = %v, want a timeout", err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("took %s", d)
+			}
+		})
+	}
+
+	t.Run("download", func(t *testing.T) {
+		o := &Ollama{Client: server(t, "", 3*limit), AutoPull: true, Timeout: limit}
+		if _, err := o.Prepare(context.Background(), "m", nil); err != nil {
+			t.Errorf("a download longer than Timeout failed: %v", err)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(limit/4, cancel)
+		_, err := (&Ollama{Client: server(t, "/api/show", 0), Timeout: time.Hour}).Prepare(ctx, "m", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want a cancellation, not a timeout", err)
 		}
 	})
 }
