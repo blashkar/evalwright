@@ -718,3 +718,49 @@ func TestCompareBaselineBeforeErrorCounts(t *testing.T) {
 		t.Errorf("old baseline error counts = %q, want none known", got)
 	}
 }
+
+// A case whose requests errored, now or in the baseline, is marked for
+// the WHAT CHANGED column, without changing its status.
+func TestErroredMarksCases(t *testing.T) {
+	errored, err := FromReports([]*runner.Report{runErrored(t, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy, err := FromReports([]*runner.Report{runErrored(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Load(filepath.Join("testdata", "baseline-before-error-counts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name       string
+		base       *File
+		nowHealthy bool
+		want       Status
+		wantMarked bool
+	}{
+		{"both sides errored", errored, false, Unchanged, true},
+		{"only now", healthy, false, Changed, true},
+		{"only in the baseline", errored, true, Changed, true},
+		{"neither", healthy, true, Identical, false},
+		{"old baseline, errors now", old, false, Unchanged, true},
+		// The old baseline's errors are unknown, so only this run's count.
+		{"old baseline, none now", old, true, Changed, false},
+	} {
+		cmp := Compare(tt.base, runErrored(t, tt.nowHealthy))
+		for _, c := range cmp.Cases {
+			if c.Case != "down" {
+				if c.Errored {
+					t.Errorf("%s: %s is marked as errored", tt.name, c.Case)
+				}
+				continue
+			}
+			if c.Status != tt.want || c.Errored != tt.wantMarked || len(c.Changes) != 0 {
+				t.Errorf("%s: down = %s, errored %v, changes %v; want %s, errored %v, no changes",
+					tt.name, c.Status, c.Errored, c.Changes, tt.want, tt.wantMarked)
+			}
+		}
+	}
+}

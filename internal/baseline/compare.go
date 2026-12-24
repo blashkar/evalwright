@@ -52,6 +52,11 @@ type CaseResult struct {
 	// "model build" or "engine"; it is empty if nothing evalwright records
 	// differs.
 	Changes []string
+	// Errored is set if some of the case's samples got an error instead of
+	// an answer, in this run or in the baseline. It is for display only:
+	// an error isn't something about the case that changed, so it isn't
+	// one of the Changes, which decide whether answers can repeat.
+	Errored bool
 }
 
 // ModelResult compares one model's results with the baseline.
@@ -305,6 +310,8 @@ func compareModel(now, base Model, interrupted bool) (ModelResult, []CaseResult)
 		// run's errors are enough to tell: equal hashes mean equal answers
 		// and errors, so without errors now, the baseline had none either.
 		errored := c.Errors != nil && *c.Errors > 0
+		// A baseline saved before errors were recorded doesn't say.
+		r.Errored = errored || (b.Errors != nil && *b.Errors > 0)
 		// Without seeds the answers aren't expected to repeat, so only seeded
 		// cases count toward how well the run reproduces the baseline.
 		if len(r.Changes) == 0 && len(c.Seeds) > 0 && !errored {

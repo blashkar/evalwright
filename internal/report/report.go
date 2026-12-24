@@ -267,6 +267,9 @@ func changes(c baseline.CaseResult) string {
 	switch {
 	case c.Status == baseline.New || c.Status == baseline.Removed:
 		return "-"
+	case c.Errored:
+		// Not "answers only": a request that errored got no answer.
+		return strings.Join(append(slices.Clone(c.Changes), "errors"), ", ")
 	case len(c.Changes) == 0:
 		// Nothing evalwright records changed, yet the answers did: sampling
 		// that isn't deterministic, or a change to the server it can't see.

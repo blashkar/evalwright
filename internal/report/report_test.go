@@ -559,3 +559,22 @@ func TestTableRetried(t *testing.T) {
 		t.Errorf("header %v, row %v; want 1 error, 1 truncated, 2 retried", header, row)
 	}
 }
+
+// "errors" shows that a case got no answer, not that it answered
+// differently, alongside anything else that changed.
+func TestChangesNamesErrors(t *testing.T) {
+	for _, tt := range []struct {
+		c    baseline.CaseResult
+		want string
+	}{
+		{baseline.CaseResult{Status: baseline.Changed}, "answers only"},
+		{baseline.CaseResult{Status: baseline.Unchanged, Errored: true}, "errors"},
+		{baseline.CaseResult{Status: baseline.Changed, Changes: []string{"prompt"}, Errored: true}, "prompt, errors"},
+		{baseline.CaseResult{Status: baseline.Changed, Changes: []string{"prompt"}}, "prompt"},
+		{baseline.CaseResult{Status: baseline.New, Errored: true}, "-"},
+	} {
+		if got := changes(tt.c); got != tt.want {
+			t.Errorf("changes(%+v) = %q, want %q", tt.c, got, tt.want)
+		}
+	}
+}
