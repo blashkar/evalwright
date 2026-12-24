@@ -83,7 +83,7 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	if err != nil {
 		return err
 	}
-	if err := checkPaths(opts); err != nil {
+	if err := checkPaths(opts, paths); err != nil {
 		return err
 	}
 	var base *baseline.File
@@ -147,6 +147,14 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		if err := r.Check(s); err != nil {
 			loadErrs = append(loadErrs, fmt.Errorf("%s: %w", path, err))
 			continue
+		}
+		// Known only once the suite has loaded, so checked here, still
+		// before anything runs.
+		if p := s.PromptPath(); p != "" {
+			if err := checkNotWritten(opts, p, "the prompt_file "+p+" of "+path); err != nil {
+				loadErrs = append(loadErrs, err)
+				continue
+			}
 		}
 		suites = append(suites, s)
 		// Warnings point at likely mistakes, so they are shown even with --quiet.
@@ -300,13 +308,28 @@ func newProviders(pull bool, timeout time.Duration, log, warn io.Writer) (provid
 	}, nil
 }
 
+// fileFlag is one of run's flags that name a file.
+type fileFlag struct {
+	flag, path string
+	writes     bool // whether evalwright writes the file
+}
+
+// fileFlags returns run's file flags, whether set or not.
+func fileFlags(opts runOptions) []fileFlag {
+	return []fileFlag{
+		{"--junit", opts.junit, true},
+		{"--output", opts.outPath, true},
+		{"--save-baseline", opts.saveBaseline, true},
+		{"--baseline", opts.baseline, false},
+	}
+}
+
 // checkPaths finds file flags that can't work, before a run that may take
 // an hour: two that name the same file, so that one file would overwrite
-// the other, or a file to write in a folder that doesn't exist.
-func checkPaths(opts runOptions) error {
-	files := []struct{ flag, path string }{
-		{"--junit", opts.junit}, {"--output", opts.outPath}, {"--save-baseline", opts.saveBaseline}, {"--baseline", opts.baseline},
-	}
+// the other; a file to write that is one of the suites, which it would
+// overwrite with results; or a file to write in a folder that doesn't exist.
+func checkPaths(opts runOptions, suites []string) error {
+	files := fileFlags(opts)
 	for i, a := range files {
 		for _, b := range files[i+1:] {
 			if !sameFile(a.path, b.path) {
@@ -320,12 +343,28 @@ func checkPaths(opts runOptions) error {
 			return fmt.Errorf("%s and %s name the same file", a.flag, b.flag)
 		}
 	}
-	for _, f := range files[:3] { // the files evalwright writes
-		if f.path == "" {
+	for _, s := range suites {
+		if err := checkNotWritten(opts, s, "the suite file "+s); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		if !f.writes || f.path == "" {
 			continue
 		}
 		if fi, err := os.Stat(filepath.Dir(f.path)); err != nil || !fi.IsDir() {
 			return fmt.Errorf("%s: folder %s doesn't exist", f.flag, filepath.Dir(f.path))
+		}
+	}
+	return nil
+}
+
+// checkNotWritten returns an error if a file evalwright writes is the file
+// at path, which it would overwrite. what describes that file.
+func checkNotWritten(opts runOptions, path, what string) error {
+	for _, f := range fileFlags(opts) {
+		if f.writes && sameFile(f.path, path) {
+			return fmt.Errorf("%s names %s", f.flag, what)
 		}
 	}
 	return nil

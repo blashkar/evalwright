@@ -37,7 +37,8 @@ type Suite struct {
 	// model's median latency may get. It only applies with a baseline.
 	MaxLatencyIncrease *Percent `yaml:"max_latency_increase"`
 
-	tmpl *template.Template
+	tmpl       *template.Template
+	promptPath string // the prompt_file as read, or ""
 }
 
 // Case is a single input to the prompt template plus the checks its output must pass.
@@ -138,7 +139,8 @@ func Parse(r io.Reader, path string) (*Suite, error) {
 
 	prompt := s.Prompt
 	if s.PromptFile != "" {
-		b, err := os.ReadFile(filepath.Join(filepath.Dir(path), s.PromptFile))
+		s.promptPath = filepath.Join(filepath.Dir(path), s.PromptFile)
+		b, err := os.ReadFile(s.promptPath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading prompt_file: %w", path, err)
 		}
@@ -378,6 +380,10 @@ func number(v any) (float64, bool) {
 	}
 	return 0, false
 }
+
+// PromptPath returns the path the prompt was read from, or "" if the
+// suite has its prompt inline.
+func (s *Suite) PromptPath() string { return s.promptPath }
 
 // Render fills the prompt template with the case's variables.
 func (s *Suite) Render(c Case) (string, error) {

@@ -436,10 +436,32 @@ func TestRunBadPaths(t *testing.T) {
 	if err := os.Symlink(sub, subLink); err != nil {
 		t.Fatal(err)
 	}
+	// A suite, and another name for it.
+	suitePath := filepath.Join(dir, "s.yaml")
+	suiteSrc := "name: s\nmodels: [mock:a]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
+	if err := os.WriteFile(suitePath, []byte(suiteSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A suite whose prompt is in another file.
+	promptPath, promptSuite := filepath.Join(dir, "prompt.txt"), filepath.Join(dir, "p.yaml")
+	if err := os.WriteFile(promptPath, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(promptSuite, []byte("name: p\nmodels: [mock:a]\nprompt_file: prompt.txt\ncases: [{assert: [{contains: hi}]}]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	suiteLink := filepath.Join(dir, "s-link.yaml")
+	if err := os.Symlink(suitePath, suiteLink); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		args []string
 		want string
 	}{
+		{[]string{"-o", suitePath}, "--output names the suite file " + suitePath},
+		{[]string{"--junit", suitePath}, "--junit names the suite file " + suitePath},
+		{[]string{"--save-baseline", suiteLink}, "--save-baseline names the suite file " + suitePath},
+		{[]string{"-o", promptPath}, "--output names the prompt_file " + promptPath + " of " + promptSuite},
 		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder"},
 		{[]string{"-o", filepath.Join(dir, "nope", "r.json")}, "--output: folder"},
 		{[]string{"--save-baseline", filepath.Join(dir, "nope", "b.json")}, "--save-baseline: folder"},
@@ -452,13 +474,19 @@ func TestRunBadPaths(t *testing.T) {
 		{[]string{"-o", link, "--baseline", base}, "--output and --baseline name the same file"},
 		{[]string{"-o", filepath.Join(subLink, "r.json"), "--junit", filepath.Join(sub, "r.json")}, "--junit and --output name the same file"},
 	} {
-		_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml"}, tt.args...)...)
+		_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml", suitePath, promptSuite}, tt.args...)...)
 		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(stderr, "▶") {
 			t.Errorf("%v: err = %v, want %q before anything runs", tt.args, err, tt.want)
 		}
 	}
 	if got := readFile(t, base); got != "{}" {
 		t.Errorf("baseline = %q, want it untouched", got)
+	}
+	if got := readFile(t, suitePath); got != suiteSrc {
+		t.Errorf("suite = %q, want it untouched", got)
+	}
+	if got := readFile(t, promptPath); got != "hi" {
+		t.Errorf("prompt_file = %q, want it untouched", got)
 	}
 }
 
