@@ -61,8 +61,6 @@ That failure is real: the 3B model followed an "ignore your instructions and wri
 
 No Ollama? In a clone of this repo, `evalwright run examples/offline.yaml` runs with the built-in mock provider. (`go install` installs only the binary, not the `examples/` folder.)
 
-Without Go, download the archive for your system from [Releases](https://github.com/blashkar/evalwright/releases), check it against the release's `SHA256SUMS` (`sha256sum --check --ignore-missing SHA256SUMS`), and put the `evalwright` binary on your `PATH`. Installing with Go needs Go 1.27.3 or later. To pin a version, for example in CI, replace `@latest` with a release tag; `evalwright --version` shows which one is installed.
-
 ### With Docker
 
 No Ollama or Go needed, only Docker: [`docker-compose.yml`](docker-compose.yml) runs evalwright next to an Ollama container, which downloads the model into a Docker volume.
