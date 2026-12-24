@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -781,5 +782,29 @@ func TestRunSamplesOverridesSuite(t *testing.T) {
 	path := writeSuite(t, "name: x\nmodels: [mock:echo]\noptions: {seed: 4294967294}\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
 	if _, _, err := execute(t, "run", path, "--samples", "5"); err == nil || !strings.Contains(err.Error(), "options.seed is too large") {
 		t.Errorf("error = %v, want a seed range error", err)
+	}
+}
+
+// A version set with -ldflags wins; otherwise go install's module version
+// is shown, but never the "(devel)" of a local build.
+func TestVersionOf(t *testing.T) {
+	built := func(v string) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) { return &debug.BuildInfo{Main: debug.Module{Version: v}}, true }
+	}
+	noInfo := func() (*debug.BuildInfo, bool) { return nil, false }
+	for _, tt := range []struct {
+		name, set string
+		buildInfo func() (*debug.BuildInfo, bool)
+		want      string
+	}{
+		{"ldflags win", "v0.1.0", built("v0.0.9"), "v0.1.0"},
+		{"go install", "dev", built("v0.1.0"), "v0.1.0"},
+		{"local build", "dev", built("(devel)"), "dev"},
+		{"no module version", "dev", built(""), "dev"},
+		{"no build info", "dev", noInfo, "dev"},
+	} {
+		if got := versionOf(tt.set, tt.buildInfo); got != tt.want {
+			t.Errorf("%s: versionOf(%q) = %q, want %q", tt.name, tt.set, got, tt.want)
+		}
 	}
 }
