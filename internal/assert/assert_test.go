@@ -29,6 +29,8 @@ func TestAssertions(t *testing.T) {
 	}{
 		{"equals", "Paris", Output{Text: "  Paris\n"}, true},
 		{"equals", "Paris", Output{Text: "paris"}, false},
+		{"equals", "", Output{Text: " \n"}, true}, // an explicit "" requires an empty answer
+		{"equals", "", Output{Text: "Paris"}, false},
 		{"contains", "Settings", Output{Text: "Open Settings > Account"}, true},
 		{"contains", "Settings", Output{Text: "open settings"}, false},
 		{"icontains", "Settings", Output{Text: "open settings"}, true},
@@ -77,6 +79,10 @@ func TestBuildErrors(t *testing.T) {
 		{"nope", "x", `unknown assertion "nope"`},
 		{"regex", "(", "missing closing )"},
 		{"contains", "", "must not be empty"},
+		{"regex", "", "must not be empty"},
+		{"regex", nil, "must not be empty"},
+		{"not_regex", "", "must not be empty"},
+		{"equals", nil, `value is missing; write "" to require an empty answer`},
 		{"max_length", 0, "must be positive"},
 		{"max_latency_ms", "fast", "cannot unmarshal"},
 	}

@@ -104,6 +104,36 @@ func TestParseErrors(t *testing.T) {
 			`model "m:a" is listed more than once`,
 		},
 		{
+			"second document",
+			"name: x\nmodels: [m:a]\nprompt: a\ncases: [{assert: [{contains: a}]}]\n---\nname: y\n",
+			`more after a "---" line`,
+		},
+		{
+			"second document after an empty one",
+			"name: x\nmodels: [m:a]\nprompt: a\ncases: [{assert: [{contains: a}]}]\n---\n---\nname: y\n",
+			`more after a "---" line`,
+		},
+		{
+			"null var",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.q}}\"\ncases: [{name: c, vars: {q: }, assert: [{contains: a}]}]\n",
+			`case "c": var q has no value; write "" for an empty one`,
+		},
+		{
+			"null nested var",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.user.name}}\"\ncases: [{name: c, vars: {user: {name: }}, assert: [{contains: a}]}]\n",
+			`case "c": var user.name has no value`,
+		},
+		{
+			"null var in a map with a key that isn't a string",
+			"name: x\nmodels: [m:a]\nprompt: \"{{.a.b}}\"\ncases: [{name: c, vars: {a: {1: x, b: ~}}, assert: [{contains: a}]}]\n",
+			`case "c": var a.b has no value`,
+		},
+		{
+			"null var in a list",
+			"name: x\nmodels: [m:a]\nprompt: \"{{range .items}}{{.}}{{end}}\"\ncases: [{name: c, vars: {items: [a, null]}, assert: [{contains: a}]}]\n",
+			`case "c": var items[1] has no value`,
+		},
+		{
 			"bad template",
 			"name: x\nmodels: [m:a]\nprompt: \"{{.oops\"\ncases: [{assert: [{contains: a}]}]\n",
 			"parsing prompt template",
@@ -119,6 +149,19 @@ func TestParseErrors(t *testing.T) {
 				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Empty documents, such as a "---" at the end of the file, are harmless,
+// and an empty string is a value.
+func TestParseAllowsEmptyDocumentAndEmptyVar(t *testing.T) {
+	src := "name: x\nmodels: [m:a]\nprompt: \"[{{.q}}]\"\ncases: [{vars: {q: \"\"}, assert: [{contains: a}]}]\n---\n# nothing here\n"
+	s, err := Parse(strings.NewReader(src), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Render(s.Cases[0]); err != nil || got != "[]" {
+		t.Errorf("Render = %q, %v; want []", got, err)
 	}
 }
 
@@ -154,6 +197,19 @@ func TestLoadPromptFile(t *testing.T) {
 	}
 	if got != "Hello Go" {
 		t.Errorf("Render = %q, want %q", got, "Hello Go")
+	}
+
+	// An absolute prompt_file is used as it is, not joined to the suite's folder.
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(suitePath, []byte(strings.Replace(src, "p.txt", filepath.Join(dir, "p.txt"), 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(elsewhere, "s.yaml")
+	if err := os.Rename(suitePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(moved); err != nil {
+		t.Errorf("Load with an absolute prompt_file: %v", err)
 	}
 }
 
@@ -275,6 +331,15 @@ func TestLimits(t *testing.T) {
 	if *s.MinPassRate != 0.8 || *s.MaxLatencyIncrease != 0.125 || s.MinPassRate.String() != "80%" {
 		t.Errorf("limits = %v, %v", *s.MinPassRate, *s.MaxLatencyIncrease)
 	}
+	for in, want := range map[string]string{"55%": "55%", "12.5%": "12.5%", "0.1%": "0.1%", "100%": "100%", "33.3333%": "33.3333%"} {
+		s, err := Parse(strings.NewReader(src+"min_pass_rate: "+in+"\n"), "test.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.MinPassRate.String(); got != want {
+			t.Errorf("min_pass_rate %s shows as %s, want %s", in, got, want)
+		}
+	}
 
 	for limits, wantErr := range map[string]string{
 		"min_pass_rate: 0.8":         `want a percentage like "80%", got "0.8"`,
@@ -311,5 +376,26 @@ func TestAssertCanonical(t *testing.T) {
 	}
 	if c := parse("      - contains: \"14 days\"\n      - max_length: 500\n"); c[0] == a[0] {
 		t.Error("a changed check has the same canonical form")
+	}
+}
+
+// A percentage is the float nearest to the fraction it writes, so 99.9% is
+// exactly what 999 of 1000 is, not one step above it.
+func TestPercentIsExact(t *testing.T) {
+	src := "name: x\nmodels: [m:a]\nprompt: p\ncases: [{assert: [{contains: a}]}]\nmin_pass_rate: "
+	for i := 1; i < 1000; i++ {
+		limit := fmt.Sprintf("%d.%d%%", i/10, i%10)
+		s, err := Parse(strings.NewReader(src+limit+"\n"), "test.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := float64(*s.MinPassRate), float64(i)/1000; got != want {
+			t.Errorf("%s = %v, want %v", limit, got, want)
+		}
+	}
+	// Written with an exponent, a percentage is still read.
+	s, err := Parse(strings.NewReader(src+"5e1%\n"), "test.yaml")
+	if err != nil || *s.MinPassRate != 0.5 {
+		t.Errorf("5e1%% = %v, %v; want 0.5", s, err)
 	}
 }

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -95,20 +97,33 @@ type Percent float64
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (p *Percent) UnmarshalYAML(n *yaml.Node) error {
 	num, ok := strings.CutSuffix(strings.TrimSpace(n.Value), "%")
-	f, err := strconv.ParseFloat(strings.TrimSpace(num), 64)
+	num = strings.TrimSpace(num)
+	f, err := strconv.ParseFloat(num, 64)
 	if n.Kind != yaml.ScalarNode || !ok || err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Errorf("line %d: want a percentage like \"80%%\", got %q", n.Line, n.Value)
 	}
+	// 99.9/100 is 0.9990000000000001, one step above 999/1000, so a run
+	// that passed 999 of 1000 would miss min_pass_rate 99.9%. Moving the
+	// decimal point in the text instead, by parsing "99.9e-2", gives the
+	// float nearest to 0.999, which 999/1000 is too. A number already
+	// written with an exponent or in hex keeps the division.
 	*p = Percent(f / 100)
+	if !strings.ContainsAny(num, "eEpPxX") {
+		if exact, err := strconv.ParseFloat(num+"e-2", 64); err == nil {
+			*p = Percent(exact)
+		}
+	}
 	return nil
 }
 
 func (p Percent) String() string {
-	return strconv.FormatFloat(float64(p)*100, 'f', -1, 64) + "%"
+	// Rounded, so 55% isn't shown as 55.00000000000001%, the nearest
+	// float64 to 0.55 times 100.
+	return strconv.FormatFloat(math.Round(float64(p)*100*1e9)/1e9, 'f', -1, 64) + "%"
 }
 
-// Load reads and validates the suite at path. A prompt_file is resolved
-// relative to the suite file's directory.
+// Load reads and validates the suite at path. A relative prompt_file is
+// resolved relative to the suite file's directory.
 func Load(path string) (*Suite, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -131,6 +146,21 @@ func Parse(r io.Reader, path string) (*Suite, error) {
 		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// Another document after "---" would otherwise be ignored without a
+	// word. An empty one, such as a "---" at the end, is harmless.
+	for {
+		var extra any
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if extra != nil {
+			return nil, fmt.Errorf("%s: a suite file holds one suite, but there is more after a \"---\" line", path)
+		}
+	}
 
 	s.applyDefaults()
 	if err := s.validate(); err != nil {
@@ -139,7 +169,10 @@ func Parse(r io.Reader, path string) (*Suite, error) {
 
 	prompt := s.Prompt
 	if s.PromptFile != "" {
-		s.promptPath = filepath.Join(filepath.Dir(path), s.PromptFile)
+		s.promptPath = s.PromptFile
+		if !filepath.IsAbs(s.promptPath) {
+			s.promptPath = filepath.Join(filepath.Dir(path), s.promptPath)
+		}
 		b, err := os.ReadFile(s.promptPath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading prompt_file: %w", path, err)
@@ -200,6 +233,10 @@ func (s *Suite) validate() error {
 		if len(c.Assert) == 0 {
 			errs = append(errs, fmt.Errorf("case %q: at least one assertion is required", c.Name))
 		}
+		for _, v := range nullVars("", c.Vars) {
+			// The template would render it as "<no value>".
+			errs = append(errs, fmt.Errorf(`case %q: var %s has no value; write "" for an empty one`, c.Name, v))
+		}
 	}
 	for _, n := range duplicates(names) {
 		errs = append(errs, fmt.Errorf("case name %q is used more than once (unnamed cases are named case-1, case-2, ...)", n))
@@ -227,6 +264,53 @@ func (s *Suite) validate() error {
 		errs = append(errs, fmt.Errorf("options.stop must be a string or a list of strings, got %v", v))
 	}
 	return errors.Join(errs...)
+}
+
+// nullVars returns the names of the values in v that are null, such as
+// `q:` with nothing after it, including those inside maps and lists:
+// "q", "user.name", "items[2]".
+func nullVars(name string, v any) []string {
+	switch v := v.(type) {
+	case nil:
+		return []string{name}
+	case map[string]any:
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, nullVars(joinName(name, k), v[k])...)
+		}
+		return out
+	case map[any]any:
+		// YAML gives this type when a map has a key that isn't a string,
+		// such as {1: x, b: ~}; the template still reads .b from it.
+		keys := make([]string, 0, len(v))
+		byName := map[string]any{}
+		for k, e := range v {
+			key := fmt.Sprint(k)
+			keys = append(keys, key)
+			byName[key] = e
+		}
+		slices.Sort(keys)
+		var out []string
+		for _, k := range keys {
+			out = append(out, nullVars(joinName(name, k), byName[k])...)
+		}
+		return out
+	case []any:
+		var out []string
+		for i, e := range v {
+			out = append(out, nullVars(fmt.Sprintf("%s[%d]", name, i), e)...)
+		}
+		return out
+	}
+	return nil
+}
+
+// joinName returns the name of key inside the var called name.
+func joinName(name, key string) string {
+	if name == "" {
+		return key
+	}
+	return name + "." + key
 }
 
 // tokenLimitOptions are the names of the limit on an answer's length:

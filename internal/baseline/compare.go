@@ -164,7 +164,9 @@ func (m ModelResult) LatencyIncrease() (float64, bool) {
 	if m.LatencyP50 < time.Millisecond || m.BaseLatencyP50 < time.Millisecond {
 		return 0, false
 	}
-	return float64(m.LatencyP50)/float64(m.BaseLatencyP50) - 1, true
+	// The difference, not the ratio minus 1, so an increase of exactly 10%
+	// is the float nearest to 0.1, as max_latency_increase 10% is.
+	return float64(m.LatencyP50-m.BaseLatencyP50) / float64(m.BaseLatencyP50), true
 }
 
 // Comparison compares one suite's run with its baseline.
@@ -401,7 +403,7 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []Failure {
 		for _, m := range summary {
 			if m.PassRate() < float64(*s.MinPassRate) {
 				add(m.Model, "", "%s passed %s of samples, below min_pass_rate %s",
-					m.Model, percent(m.PassRate()), s.MinPassRate)
+					m.Model, percentBelow(m.PassRate(), float64(*s.MinPassRate)), s.MinPassRate)
 			}
 		}
 	}
@@ -449,4 +451,18 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []Failure {
 
 func percent(f float64) string {
 	return fmt.Sprintf("%.0f%%", f*100)
+}
+
+// percentBelow formats rate, which is below limit, with as many decimals as
+// it takes to show that it is: 239 of 300 against a limit of 80% is 79.7%,
+// where whole percents would show 80%.
+func percentBelow(rate, limit float64) string {
+	// The limit as suite.Percent shows it: 0.55*100 is 55.00000000000001.
+	limitShown := math.Round(limit*100*1e9) / 1e9
+	for decimals := 0; ; decimals++ {
+		s := strconv.FormatFloat(rate*100, 'f', decimals, 64)
+		if shown, _ := strconv.ParseFloat(s, 64); shown < limitShown || decimals == 6 {
+			return s + "%"
+		}
+	}
 }

@@ -15,11 +15,16 @@ import (
 type equals struct{ want string }
 
 func newEquals(decode func(any) error) (Assertion, error) {
-	var s string
+	// A pointer, to tell `equals:` with no value, most likely a mistake,
+	// from `equals: ""`, which requires an empty answer.
+	var s *string
 	if err := decode(&s); err != nil {
 		return nil, err
 	}
-	return equals{want: strings.TrimSpace(s)}, nil
+	if s == nil {
+		return nil, errors.New(`value is missing; write "" to require an empty answer`)
+	}
+	return equals{want: strings.TrimSpace(*s)}, nil
 }
 
 func (a equals) Name() string { return fmt.Sprintf("equals %q", a.want) }
@@ -88,6 +93,11 @@ func newRegex(negate bool) builder {
 		var s string
 		if err := decode(&s); err != nil {
 			return nil, err
+		}
+		// An empty pattern matches every answer, so regex would always
+		// pass and not_regex always fail.
+		if s == "" {
+			return nil, errors.New("value must not be empty")
 		}
 		re, err := regexp.Compile(s)
 		if err != nil {

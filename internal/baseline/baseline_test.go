@@ -574,3 +574,54 @@ func TestShortList(t *testing.T) {
 		}
 	}
 }
+
+// A pass rate below min_pass_rate never shows as equal to it.
+func TestPercentBelow(t *testing.T) {
+	for _, tt := range []struct {
+		rate, limit float64
+		want        string
+	}{
+		{0.5, 0.8, "50%"},
+		{239.0 / 300, 0.8, "79.7%"},
+		{0.7999, 0.8, "79.99%"},
+		{0.5499, 0.55, "54.99%"},
+		{0.54999999, 0.55, "54.999999%"},
+	} {
+		if got := percentBelow(tt.rate, tt.limit); got != tt.want {
+			t.Errorf("percentBelow(%v, %v) = %s, want %s", tt.rate, tt.limit, got, tt.want)
+		}
+	}
+}
+
+// A limit met exactly passes and one sample or millisecond past it fails,
+// for every limit with one decimal.
+func TestLimitsMetExactly(t *testing.T) {
+	const total = 1000
+	for i := 1; i < total; i++ {
+		limit := fmt.Sprintf("%d.%d%%", i/10, i%10)
+		s, err := suite.Parse(strings.NewReader(
+			"name: s\nmodels: [m:a]\nprompt: p\ncases: [{assert: [{contains: a}]}]\nmin_pass_rate: "+limit+"\nmax_latency_increase: "+limit+"\n"),
+			"test.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, passed := range []int{i, i - 1} {
+			rep := &runner.Report{Suite: "s"}
+			for n := range total {
+				rep.Results = append(rep.Results, runner.Result{Model: "m:a", Case: "c", Sample: n + 1, Pass: n < passed})
+			}
+			if failed := len(Failures(rep, s, nil)) > 0; failed != (passed < i) {
+				t.Errorf("min_pass_rate %s with %d of %d passed: failed = %v", limit, passed, total, failed)
+			}
+		}
+
+		base := time.Second
+		for _, extra := range []time.Duration{time.Duration(i) * time.Millisecond, time.Duration(i+1) * time.Millisecond} {
+			m := ModelResult{LatencyP50: base + extra, BaseLatencyP50: base}
+			inc, _ := m.LatencyIncrease()
+			if over := inc > float64(*s.MaxLatencyIncrease); over != (extra > time.Duration(i)*time.Millisecond) {
+				t.Errorf("max_latency_increase %s with %s more: over = %v", limit, extra, over)
+			}
+		}
+	}
+}
