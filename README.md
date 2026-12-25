@@ -203,7 +203,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 |---|---|
 | 0 | the run passed: every case passed, or, with `min_pass_rate` or `--baseline`, their rules were met |
 | 1 | the run finished and failed: a case failed, a model broke `min_pass_rate`, a model got no answers at all (every request errored, whatever the rules), or, with `--baseline`, results got significantly worse. The report ends with the reasons. |
-| 2 | evalwright could not run (bad suite file, missing model, Ollama not running, …) |
+| 2 | evalwright could not run (bad suite file, missing model, Ollama not running, …), `--save-baseline` refused to save a run in which a model got no answers, or the `--baseline` file can't be used (for example, it was saved with a model that got no answers) |
 | 130 | interrupted with Ctrl-C (results finished so far are still printed, and saved with `-o` and `--junit`) |
 
 ### `run` flags

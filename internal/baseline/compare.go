@@ -429,8 +429,9 @@ type Failure struct {
 	NoAnswers bool
 }
 
-// NoAnswers reports whether every request to the model errored. A model
-// with one answer among many errors, or with no requests, has answers.
+// NoAnswers reports whether the model had requests and every one of them
+// errored. Neither one answer among many errors nor having no requests
+// counts as having got no answers.
 func NoAnswers(m runner.ModelSummary) bool {
 	return m.Total > 0 && m.Errors == m.Total
 }
