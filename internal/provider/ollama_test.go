@@ -412,3 +412,15 @@ func TestFormatBytes(t *testing.T) {
 		}
 	}
 }
+
+// A time is never zero, which would read as "not seen yet", even when the
+// clock hasn't moved since start.
+func TestElapsedIsNeverZero(t *testing.T) {
+	if d := elapsed(time.Now().Add(time.Hour)); d != time.Nanosecond {
+		t.Errorf("elapsed from a start in the future = %s, want 1ns", d)
+	}
+	start := time.Now().Add(-time.Second)
+	if d := elapsed(start); d < time.Second {
+		t.Errorf("elapsed = %s, want at least 1s", d)
+	}
+}
