@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -423,6 +424,15 @@ func TestRunJUnitWrittenWhenOutputFails(t *testing.T) {
 	}
 }
 
+// symlink makes link point to target. It returns an error where the
+// system doesn't let this user make links, as Windows doesn't without
+// developer mode or administrator rights; tests that need the link skip
+// then, and the others still run.
+func symlink(t *testing.T, target, link string) error {
+	t.Helper()
+	return os.Symlink(target, link)
+}
+
 // Paths that can't work are reported before anything runs: one file would
 // overwrite another, for example the baseline with results, or a folder
 // to write in doesn't exist.
@@ -434,17 +444,13 @@ func TestRunBadPaths(t *testing.T) {
 	if err := os.WriteFile(base, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(base, link); err != nil {
-		t.Fatal(err)
-	}
+	linkErr := symlink(t, base, link)
 	// A folder reached through a link, for files that don't exist yet.
 	sub, subLink := filepath.Join(dir, "sub"), filepath.Join(dir, "sublink")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(sub, subLink); err != nil {
-		t.Fatal(err)
-	}
+	linkErr = errors.Join(linkErr, symlink(t, sub, subLink))
 	// A suite, and another name for it.
 	suitePath := filepath.Join(dir, "s.yaml")
 	suiteSrc := "name: s\nmodels: [mock:a]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
@@ -460,36 +466,40 @@ func TestRunBadPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	suiteLink := filepath.Join(dir, "s-link.yaml")
-	if err := os.Symlink(suitePath, suiteLink); err != nil {
-		t.Fatal(err)
-	}
+	linkErr = errors.Join(linkErr, symlink(t, suitePath, suiteLink))
 	for _, tt := range []struct {
-		args []string
-		want string
+		args  []string
+		want  string
+		links bool // the row uses a symbolic link
 	}{
-		{[]string{"-o", suitePath}, "--output names the suite file " + suitePath},
-		{[]string{"--junit", suitePath}, "--junit names the suite file " + suitePath},
-		{[]string{"--save-baseline", suiteLink}, "--save-baseline names the suite file " + suitePath},
-		{[]string{"-o", promptPath}, "--output names the prompt_file " + promptPath + " of " + promptSuite},
-		{[]string{"-o", sub}, "--output names a folder, not a file: " + sub},
-		{[]string{"--junit", sub}, "--junit names a folder, not a file: " + sub},
-		{[]string{"--save-baseline", sub}, "--save-baseline names a folder, not a file: " + sub},
-		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder"},
-		{[]string{"-o", filepath.Join(dir, "nope", "r.json")}, "--output: folder"},
-		{[]string{"--save-baseline", filepath.Join(dir, "nope", "b.json")}, "--save-baseline: folder"},
-		{[]string{"--junit", same, "-o", same}, "--junit and --output name the same file"},
-		{[]string{"--junit", same, "--baseline", same}, "--junit and --baseline name the same file"},
-		{[]string{"--junit", same, "--save-baseline", same}, "--junit and --save-baseline name the same file"},
-		{[]string{"-o", same, "--baseline", same}, "--output and --baseline name the same file"},
-		{[]string{"-o", same, "--save-baseline", same}, "--output and --save-baseline name the same file"},
-		{[]string{"--save-baseline", same, "--baseline", same}, "--baseline and --save-baseline name the same file"},
-		{[]string{"-o", link, "--baseline", base}, "--output and --baseline name the same file"},
-		{[]string{"-o", filepath.Join(subLink, "r.json"), "--junit", filepath.Join(sub, "r.json")}, "--junit and --output name the same file"},
+		{[]string{"-o", suitePath}, "--output names the suite file " + suitePath, false},
+		{[]string{"--junit", suitePath}, "--junit names the suite file " + suitePath, false},
+		{[]string{"--save-baseline", suiteLink}, "--save-baseline names the suite file " + suitePath, true},
+		{[]string{"-o", promptPath}, "--output names the prompt_file " + promptPath + " of " + promptSuite, false},
+		{[]string{"-o", sub}, "--output names a folder, not a file: " + sub, false},
+		{[]string{"--junit", sub}, "--junit names a folder, not a file: " + sub, false},
+		{[]string{"--save-baseline", sub}, "--save-baseline names a folder, not a file: " + sub, false},
+		{[]string{"--junit", filepath.Join(dir, "nope", "j.xml")}, "--junit: folder", false},
+		{[]string{"-o", filepath.Join(dir, "nope", "r.json")}, "--output: folder", false},
+		{[]string{"--save-baseline", filepath.Join(dir, "nope", "b.json")}, "--save-baseline: folder", false},
+		{[]string{"--junit", same, "-o", same}, "--junit and --output name the same file", false},
+		{[]string{"--junit", same, "--baseline", same}, "--junit and --baseline name the same file", false},
+		{[]string{"--junit", same, "--save-baseline", same}, "--junit and --save-baseline name the same file", false},
+		{[]string{"-o", same, "--baseline", same}, "--output and --baseline name the same file", false},
+		{[]string{"-o", same, "--save-baseline", same}, "--output and --save-baseline name the same file", false},
+		{[]string{"--save-baseline", same, "--baseline", same}, "--baseline and --save-baseline name the same file", false},
+		{[]string{"-o", link, "--baseline", base}, "--output and --baseline name the same file", true},
+		{[]string{"-o", filepath.Join(subLink, "r.json"), "--junit", filepath.Join(sub, "r.json")}, "--junit and --output name the same file", true},
 	} {
-		_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml", suitePath, promptSuite}, tt.args...)...)
-		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(stderr, "▶") {
-			t.Errorf("%v: err = %v, want %q before anything runs", tt.args, err, tt.want)
-		}
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			if tt.links && linkErr != nil {
+				t.Skipf("can't make a symbolic link here: %v", linkErr)
+			}
+			_, stderr, err := execute(t, append([]string{"run", "../../examples/offline.yaml", suitePath, promptSuite}, tt.args...)...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(stderr, "▶") {
+				t.Errorf("err = %v, want %q before anything runs", err, tt.want)
+			}
+		})
 	}
 	if got := readFile(t, base); got != "{}" {
 		t.Errorf("baseline = %q, want it untouched", got)
@@ -843,13 +853,17 @@ func TestRunBaselineErrors(t *testing.T) {
 		wantErr string
 	}{
 		{[]string{"--baseline", base, "--save-baseline", filepath.Join(dir, ".", "base.json")}, "name the same file"},
-		{[]string{"--baseline", filepath.Join(dir, "missing.json")}, "no such file"},
 		{[]string{"--save-baseline", filepath.Join(dir, "nope", "base.json")}, "--save-baseline: folder"},
 	} {
 		_, _, err := execute(t, append([]string{"run", "../../examples/offline.yaml", "-q"}, tt.args...)...)
 		if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 			t.Errorf("%v: error = %v, want %q", tt.args, err, tt.wantErr)
 		}
+	}
+	// The system's own words for a missing file differ, so check its kind.
+	missing := filepath.Join(dir, "missing.json")
+	if _, _, err := execute(t, "run", "../../examples/offline.yaml", "-q", "--baseline", missing); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "missing.json") {
+		t.Errorf("missing baseline: error = %v, want one naming the file that doesn't exist", err)
 	}
 }
 

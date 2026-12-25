@@ -4,9 +4,13 @@
 #   docker compose run --rm evalwright run my-suite.yaml     # any suite in this folder
 #   docker compose down                                      # stop Ollama (models are kept)
 #
-# This folder is mounted at /work, so suites, -o results and baselines are
-# read from and written to it. To use an Ollama already running on this
-# machine instead (on macOS, the only way to use the GPU):
+# This folder is mounted at /work, so suites are read from it and -o
+# results, --junit files and baselines are written to it. On Linux, add
+# --user "$(id -u):$(id -g)" to docker compose run for a run that writes
+# files: the container's own user can't write to this folder.
+#
+# To use an Ollama already running on this machine instead (on macOS, the
+# only way to use the GPU):
 #
 #   docker compose run --rm --no-deps -e OLLAMA_HOST=http://host.docker.internal:11434 evalwright
 
