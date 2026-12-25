@@ -133,7 +133,7 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 		return Response{Attempts: attempts}, err
 	}
 	return Response{
-		Text: text.String(), Latency: time.Since(start), Truncated: truncated,
+		Text: text.String(), Latency: elapsed(start), Truncated: truncated,
 		ServedModel: served, Backend: backend, Attempts: attempts, Metrics: m,
 	}, nil
 }
