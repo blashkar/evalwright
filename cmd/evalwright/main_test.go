@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1029,5 +1030,173 @@ func TestRunWarnsAboutErroredRequests(t *testing.T) {
 	}
 	if _, stderr, err := execute(t, "run", "-q", healthy, "--baseline", healthyBase); err != nil || strings.Contains(stderr, "errored") {
 		t.Errorf("healthy compare: err = %v, stderr = %s", err, stderr)
+	}
+}
+
+// deadServer is an OpenAI-compatible server on which models named "dead…"
+// answer the check before the run but error on every case, unless its
+// prompt says "alive" or dead is false. It returns dead, set to true.
+func deadServer(t *testing.T) *atomic.Bool {
+	t.Helper()
+	dead := new(atomic.Bool)
+	dead.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		prompt := body.Messages[len(body.Messages)-1].Content
+		if dead.Load() && strings.HasPrefix(body.Model, "dead") && prompt != "Say OK." && !strings.Contains(prompt, "alive") {
+			w.WriteHeader(http.StatusUnprocessableEntity) // not retried
+			fmt.Fprint(w, `{"error":{"message":"model is broken"}}`)
+			return
+		}
+		content, _ := json.Marshal(prompt)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", content)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	t.Setenv("EVALWRIGHT_OPENAI_API_KEY", "")
+	return dead
+}
+
+func twoModelSuite(t *testing.T, name, rules string) string {
+	t.Helper()
+	return writeSuite(t, fmt.Sprintf("name: %s\nmodels: [openai:ok, openai:dead]\nprompt: \"{{.q}}\"\n%scases:\n"+
+		"  - {name: a, vars: {q: hi}, assert: [{contains: hi}]}\n"+
+		"  - {name: b, vars: {q: hello}, assert: [{contains: hello}]}\n", name, rules))
+}
+
+// A model that got no answers fails the run under every rule, new models
+// included, and the JUnit file agrees with the exit code.
+func TestRunFailsModelWithoutAnswers(t *testing.T) {
+	dead := deadServer(t)
+	base := filepath.Join(t.TempDir(), "base.json")
+	dead.Store(false)
+	if _, _, err := execute(t, "run", "-q", twoModelSuite(t, "s", "samples: 2\n"), "--save-baseline", base); err != nil {
+		t.Fatal(err)
+	}
+	onlyOK := filepath.Join(t.TempDir(), "only-ok.json")
+	if _, _, err := execute(t, "run", "-q", writeSuite(t, "name: s\nmodels: [openai:ok]\nprompt: \"{{.q}}\"\nsamples: 2\ncases:\n"+
+		"  - {name: a, vars: {q: hi}, assert: [{contains: hi}]}\n  - {name: b, vars: {q: hello}, assert: [{contains: hello}]}\n"), "--save-baseline", onlyOK); err != nil {
+		t.Fatal(err)
+	}
+	dead.Store(true)
+
+	for _, tt := range []struct {
+		name  string
+		rules string
+		args  []string
+	}{
+		{"no rule", "samples: 2\n", nil},
+		{"min_pass_rate", "samples: 2\nmin_pass_rate: 50%\n", nil},
+		{"min_pass_rate 0%", "samples: 2\nmin_pass_rate: 0%\n", nil},
+		{"baseline", "samples: 2\n", []string{"--baseline", base}},
+		{"baseline, new model", "samples: 2\n", []string{"--baseline", onlyOK}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			junit := filepath.Join(t.TempDir(), "junit.xml")
+			args := append([]string{"run", "-q", twoModelSuite(t, "s", tt.rules), "--junit", junit}, tt.args...)
+			stdout, _, err := execute(t, args...)
+			if !errors.Is(err, errSuiteFailed) {
+				t.Fatalf("err = %v, want exit 1\n%s", err, stdout)
+			}
+			if want := "Failed because:\n  - openai:dead got no answers: all 4 requests errored, so nothing was tested"; !strings.Contains(stdout, want) {
+				t.Errorf("stdout missing %q first:\n%s", want, stdout)
+			}
+			if strings.Contains(stdout, "openai:ok got no answers") {
+				t.Errorf("the healthy model is named:\n%s", stdout)
+			}
+			j := readJUnit(t, junit)
+			var overall string
+			for _, s := range j.Suites {
+				for _, c := range s.Cases {
+					if strings.HasSuffix(s.Name, "openai:dead") && c.Name == "(overall)" {
+						overall = c.Error.Message
+					}
+				}
+			}
+			if j.Errors == 0 || !strings.HasPrefix(overall, "openai:dead got no answers") {
+				t.Errorf("junit = %+v, want an error on openai:dead's overall case", j)
+			}
+		})
+	}
+}
+
+// One answer among many errors is an answer: the errors are failed
+// samples, as before.
+func TestRunOneAnswerIsNotNoAnswers(t *testing.T) {
+	deadServer(t)
+	path := writeSuite(t, "name: s\nmodels: [openai:dead]\nprompt: \"{{.q}}\"\nmin_pass_rate: 0%\ncases:\n"+
+		"  - {name: a, vars: {q: alive}, assert: [{contains: alive}]}\n"+
+		"  - {name: b, vars: {q: hi}, assert: [{contains: hi}]}\n"+
+		"  - {name: c, vars: {q: hello}, assert: [{contains: hello}]}\n")
+	if stdout, _, err := execute(t, "run", "-q", path); err != nil || strings.Contains(stdout, "no answers") {
+		t.Errorf("err = %v, want a pass with min_pass_rate 0%%\n%s", err, stdout)
+	}
+}
+
+// --save-baseline refuses a run in which a model got no answers, even in
+// a later suite, with exit 2; the file at the path is left as it was, and
+// -o and --junit are still written.
+func TestRunRefusesToSaveBaselineWithoutAnswers(t *testing.T) {
+	deadServer(t)
+	dir := t.TempDir()
+	base, results, junit := filepath.Join(dir, "base.json"), filepath.Join(dir, "results.json"), filepath.Join(dir, "junit.xml")
+	old := []byte(`{"version": 1, "suites": [{"name": "old", "models": []}]}`)
+	if err := os.WriteFile(base, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	healthy := writeSuite(t, "name: first\nmodels: [openai:ok]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	_, _, err := execute(t, "run", "-q", healthy, twoModelSuite(t, "second", ""), "--save-baseline", base, "-o", results, "--junit", junit)
+	if err == nil || errors.Is(err, errSuiteFailed) || err.Error() != "not saving the baseline: openai:dead got no answers in suite second, so it would record nothing to compare with" {
+		t.Fatalf("err = %v, want the save refused with exit 2", err)
+	}
+	if got, _ := os.ReadFile(base); !bytes.Equal(got, old) {
+		t.Errorf("baseline = %s, want it untouched", got)
+	}
+	for _, f := range []string{results, junit} {
+		if fi, err := os.Stat(f); err != nil || fi.Size() == 0 {
+			t.Errorf("%s: %v, want it written", f, err)
+		}
+	}
+}
+
+// A baseline in which a model got no answers is refused before anything
+// runs, even when the run uses only other models.
+func TestRunRefusesBaselineWithoutAnswers(t *testing.T) {
+	deadServer(t)
+	base := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(base, []byte(`{"version": 1, "suites": [{"name": "s", "models": [
+		{"model": "openai:dead", "cases": [{"case": "a", "passed": 0, "total": 2, "fingerprint": {}, "outputs": "x", "errors": 2}]}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := execute(t, "run", twoModelSuite(t, "s", ""), "-m", "openai:ok", "--baseline", base)
+	if err == nil || errors.Is(err, errSuiteFailed) || !strings.Contains(err.Error(), `model "openai:dead" got no answers in suite "s" when this baseline was saved, so the baseline can't be used, whichever models a run uses; save a new baseline`) || strings.Contains(stderr, "▶") {
+		t.Errorf("err = %v, want the baseline refused before anything runs", err)
+	}
+}
+
+// An interrupted run gets no verdict on models without answers: it exits
+// 130, even if no request had finished.
+func TestRunInterruptedBeforeAnyAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Messages []struct{ Content string } }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Messages[len(body.Messages)-1].Content == "Say OK." {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		cancel()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	stdout, _, err := executeContext(ctx, t, "run", "-q", writeSuite(t, "name: s\nmodels: [openai:m]\nprompt: hi\nmin_pass_rate: 0%\ncases: [{assert: [{contains: hi}]}]\n"))
+	if !errors.Is(err, context.Canceled) || strings.Contains(stdout, "no answers") {
+		t.Errorf("err = %v, want an interruption and no verdict\n%s", err, stdout)
 	}
 }

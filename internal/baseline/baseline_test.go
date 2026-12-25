@@ -764,3 +764,92 @@ func TestErroredMarksCases(t *testing.T) {
 		}
 	}
 }
+
+// A model has no answers only if it had requests and every one errored.
+func TestNoAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		m    runner.ModelSummary
+		want bool
+	}{
+		{runner.ModelSummary{Total: 4, Errors: 4}, true},
+		{runner.ModelSummary{Total: 4, Errors: 3}, false}, // one answer
+		{runner.ModelSummary{Total: 4}, false},
+		{runner.ModelSummary{}, false}, // no requests
+	} {
+		if got := NoAnswers(tt.m); got != tt.want {
+			t.Errorf("NoAnswers(%+v) = %v, want %v", tt.m, got, tt.want)
+		}
+	}
+}
+
+// A model that got no answers fails the run, first among the reasons;
+// an interrupted run gets no verdict on it.
+func TestFailuresModelWithoutAnswers(t *testing.T) {
+	s, err := suite.Load(filepath.Join("testdata", "errored.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &runner.Report{Suite: "errored"}
+	for i := range 2 {
+		rep.Results = append(rep.Results, runner.Result{Model: "mock:echo", Case: "down", Sample: i + 1, Error: "refused"})
+	}
+	got := Failures(rep, s, nil)
+	if len(got) == 0 || !got[0].NoAnswers || got[0].Message != "mock:echo got no answers: all 2 requests errored, so nothing was tested" {
+		t.Errorf("failures = %+v, want no answers first", got)
+	}
+	rep.Interrupted = true
+	for _, f := range Failures(rep, s, nil) {
+		if f.NoAnswers {
+			t.Errorf("interrupted run: failures = %+v, want no verdict on answers", f)
+		}
+	}
+}
+
+// A baseline in which a model's recorded errors add up to its samples is
+// refused; one with an answer, or without recorded errors, loads.
+func TestLoadRefusesModelWithoutAnswers(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, cases string) string {
+		path := filepath.Join(dir, name)
+		src := `{"version": 1, "suites": [{"name": "s", "models": [
+			{"model": "ok", "cases": [{"case": "a", "passed": 2, "total": 2, "fingerprint": {}, "outputs": "x", "errors": 0}]},
+			{"model": "m", "cases": [` + cases + `]}]}]}`
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dead := write("dead.json", `{"case": "a", "passed": 0, "total": 2, "fingerprint": {}, "outputs": "x", "errors": 2},
+		{"case": "b", "passed": 0, "total": 1, "fingerprint": {}, "outputs": "y", "errors": 1}`)
+	if _, err := Load(dead); err == nil || err.Error() != dead+`: model "m" got no answers in suite "s" when this baseline was saved, so the baseline can't be used, whichever models a run uses; save a new baseline` {
+		t.Errorf("error = %v, want the baseline refused", err)
+	}
+	oneAnswer := write("one.json", `{"case": "a", "passed": 0, "total": 2, "fingerprint": {}, "outputs": "x", "errors": 2},
+		{"case": "b", "passed": 1, "total": 1, "fingerprint": {}, "outputs": "y", "errors": 0}`)
+	if _, err := Load(oneAnswer); err != nil {
+		t.Errorf("one answer: %v", err)
+	}
+	// A count missing from one case: the errors aren't all known.
+	partlyKnown := write("partly.json", `{"case": "a", "passed": 0, "total": 2, "fingerprint": {}, "outputs": "x", "errors": 2},
+		{"case": "b", "passed": 0, "total": 1, "fingerprint": {}, "outputs": "y"}`)
+	if _, err := Load(partlyKnown); err != nil {
+		t.Errorf("counts partly unknown: %v", err)
+	}
+	if _, err := Load(filepath.Join("testdata", "baseline-before-error-counts.json")); err != nil {
+		t.Errorf("old baseline: %v", err)
+	}
+}
+
+// When only the baseline had errors, the case doesn't count toward how
+// well the run reproduced the baseline, so no note about answers that
+// didn't repeat is made for it.
+func TestBaselineErrorsAreNotReproducible(t *testing.T) {
+	base, err := FromReports([]*runner.Report{runErrored(t, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Compare(base, runErrored(t, true)).Models[0]
+	if m.Reproducible != 1 || m.Reproduced != 1 {
+		t.Errorf("reproducible %d, reproduced %d; want only the healthy case, which repeated", m.Reproducible, m.Reproduced)
+	}
+}

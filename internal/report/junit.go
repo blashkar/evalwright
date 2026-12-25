@@ -172,10 +172,18 @@ func junitModel(r SuiteRun, model string) junitSuite {
 		s.Cases = append(s.Cases, c)
 	}
 
-	if !r.Gate.EveryCase || r.Stopped != "" {
+	noAnswers := slices.ContainsFunc(r.Gate.Failures, func(f baseline.Failure) bool { return f.Model == model && f.NoAnswers })
+	if !r.Gate.EveryCase || r.Stopped != "" || noAnswers {
 		c := junitCase{Class: class, Name: overallCase}
 		if reasons := reasonsFor(r.Gate.Failures, model, ""); len(reasons) > 0 {
-			c.Failure = &junitProblem{Message: reasons[0], Text: strings.Join(reasons, "\n")}
+			problem := &junitProblem{Message: reasons[0], Text: strings.Join(reasons, "\n")}
+			// A model that got no answers wasn't tested: an error, not a
+			// failed check.
+			if noAnswers {
+				c.Error = problem
+			} else {
+				c.Failure = problem
+			}
 		}
 		s.Cases = append(s.Cases, c)
 	}

@@ -306,15 +306,18 @@ func compareModel(now, base Model, interrupted bool) (ModelResult, []CaseResult)
 		}
 		// An error isn't an answer: samples that errored the same way twice
 		// don't show that the model answered the same, so such a case is
-		// never identical or counted as reproduced, and is tested. This
-		// run's errors are enough to tell: equal hashes mean equal answers
-		// and errors, so without errors now, the baseline had none either.
+		// never identical, and is tested. This run's errors are enough to
+		// tell: equal hashes mean equal answers and errors, so without
+		// errors now, the baseline had none either.
 		errored := c.Errors != nil && *c.Errors > 0
-		// A baseline saved before errors were recorded doesn't say.
+		// Errors on either side, where known; a baseline saved before
+		// errors were recorded doesn't say.
 		r.Errored = errored || (b.Errors != nil && *b.Errors > 0)
 		// Without seeds the answers aren't expected to repeat, so only seeded
-		// cases count toward how well the run reproduces the baseline.
-		if len(r.Changes) == 0 && len(c.Seeds) > 0 && !errored {
+		// cases count toward how well the run reproduces the baseline. Nor
+		// do cases with errors on either side: an answer that differs from
+		// an error says nothing about whether the model's answers repeat.
+		if len(r.Changes) == 0 && len(c.Seeds) > 0 && !r.Errored {
 			mr.Reproducible++
 			if c.Outputs == b.Outputs {
 				mr.Reproduced++
@@ -421,6 +424,16 @@ type Failure struct {
 	// whole run.
 	Model, Case string
 	Message     string
+	// NoAnswers is set if the reason is that the model got no answers, so
+	// it wasn't tested at all rather than tested and found wanting.
+	NoAnswers bool
+}
+
+// NoAnswers reports whether the model had requests and every one of them
+// errored. Neither one answer among many errors nor having no requests
+// counts as having got no answers.
+func NoAnswers(m runner.ModelSummary) bool {
+	return m.Total > 0 && m.Errors == m.Total
 }
 
 func (f Failure) String() string { return f.Message }
@@ -441,10 +454,22 @@ func Failures(rep *runner.Report, s *suite.Suite, cmp *Comparison) []Failure {
 	add := func(model, c, format string, args ...any) {
 		out = append(out, Failure{Model: model, Case: c, Message: fmt.Sprintf(format, args...)})
 	}
+	summary := rep.Summary()
 	if rep.Interrupted {
 		add("", "", "the run was interrupted")
+	} else {
+		// Checked first and under every rule, new models included: a model
+		// that got no answers was never tested, so nothing about it passed.
+		// An interrupted run gets no verdict on it.
+		for _, m := range summary {
+			if NoAnswers(m) {
+				out = append(out, Failure{
+					Model: m.Model, NoAnswers: true,
+					Message: fmt.Sprintf("%s got no answers: all %d requests errored, so nothing was tested", m.Model, m.Total),
+				})
+			}
+		}
 	}
-	summary := rep.Summary()
 	if s.MinPassRate != nil {
 		for _, m := range summary {
 			if m.PassRate() < float64(*s.MinPassRate) {
