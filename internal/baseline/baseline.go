@@ -178,6 +178,17 @@ func Load(path string) (*File, error) {
 	if len(f.Suites) == 0 {
 		return nil, errors.New(path + ": baseline has no suites")
 	}
+	// A model that got no answers when the baseline was saved has nothing
+	// to compare with, and judging it as new instead would leave it
+	// ungated for as long as the file is kept. Known only where the counts
+	// were recorded; an older baseline doesn't say.
+	for _, s := range f.Suites {
+		for _, m := range s.Models {
+			if errors, samples, known := m.errorCount(); known && samples > 0 && errors == samples {
+				return nil, fmt.Errorf("%s: model %q got no answers in suite %q when this baseline was saved, so the baseline can't be used, whichever models a run uses; save a new baseline", path, m.Model, s.Name)
+			}
+		}
+	}
 	// Suites are looked up by name, so a second suite with the same name
 	// would never be compared with.
 	for i, s := range f.Suites {

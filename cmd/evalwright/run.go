@@ -231,6 +231,16 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 		return runErr
 	}
 	if opts.saveBaseline != "" {
+		// A model that got no answers would leave nothing to compare with, and
+		// a baseline that holds one can't be loaded. Refused after -o and
+		// --junit are written, and before the file at the path is touched.
+		for _, rep := range reports {
+			for _, m := range rep.Summary() {
+				if baseline.NoAnswers(m) {
+					return fmt.Errorf("not saving the baseline: %s got no answers in suite %s, so it would record nothing to compare with", m.Model, rep.Suite)
+				}
+			}
+		}
 		// Saved even if cases failed: known failures are part of the baseline.
 		b, err := baseline.FromReports(reports)
 		if err == nil {
