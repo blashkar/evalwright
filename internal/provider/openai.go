@@ -113,7 +113,7 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 				// also keeps the user waiting, so either counts.
 				d := c.Delta
 				if m.TimeToFirstToken == 0 && (d.Content != "" || d.ReasoningContent != "" || d.Reasoning != "") {
-					m.TimeToFirstToken = time.Since(start)
+					m.TimeToFirstToken = elapsed(start)
 				}
 				text.WriteString(d.Content)
 				// "length" means generation hit max_tokens or the context
@@ -133,7 +133,7 @@ func (o *OpenAI) Generate(ctx context.Context, req Request) (Response, error) {
 		return Response{Attempts: attempts}, err
 	}
 	return Response{
-		Text: text.String(), Latency: time.Since(start), Truncated: truncated,
+		Text: text.String(), Latency: elapsed(start), Truncated: truncated,
 		ServedModel: served, Backend: backend, Attempts: attempts, Metrics: m,
 	}, nil
 }

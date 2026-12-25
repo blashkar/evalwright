@@ -52,7 +52,7 @@ func (o *Ollama) Generate(ctx context.Context, req Request) (Response, error) {
 			// A thinking model's first tokens are its reasoning, which also
 			// keeps the user waiting, so either kind counts as the first token.
 			if m.TimeToFirstToken == 0 && (r.Message.Content != "" || r.Message.Thinking != "") {
-				m.TimeToFirstToken = time.Since(start)
+				m.TimeToFirstToken = elapsed(start)
 			}
 			text.WriteString(r.Message.Content)
 			if r.Done {
@@ -67,7 +67,17 @@ func (o *Ollama) Generate(ctx context.Context, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return Response{Text: text.String(), Latency: time.Since(start), Truncated: truncated, Metrics: m}, nil
+	return Response{Text: text.String(), Latency: elapsed(start), Truncated: truncated, Metrics: m}, nil
+}
+
+// elapsed returns the time since start, but at least a nanosecond. A zero
+// time to first token means it hasn't been seen yet, and a clock as coarse
+// as Windows' can show no time passing between the request and a fast
+// first token: the first token's time would then be taken from a later one,
+// or shown as not measured. The latency is measured the same way, so it is
+// never shorter than the first token inside it.
+func elapsed(start time.Time) time.Duration {
+	return max(time.Since(start), time.Nanosecond)
 }
 
 // ollamaOptions translates the shared settings Ollama names differently:
