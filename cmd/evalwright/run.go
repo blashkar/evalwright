@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -174,13 +175,23 @@ func runSuites(ctx context.Context, out, errOut io.Writer, paths []string, opts 
 	var reports []*runner.Report
 	var runs []report.SuiteRun // for --junit
 	failed := false
-	var runErr error
+	// Prepare every suite before running any, so a model that is missing
+	// from the last suite is found in seconds rather than after the others
+	// have run. With --pull, every download happens now too.
+	prepared, prepareErrs := prepareAll(ctx, &r, suites)
+	runErr := joinPrepareErrors(prepareErrs, paths)
+	if runErr != nil {
+		reports, runs = notStarted(suites, prepareErrs)
+	}
 	for i, s := range suites {
+		if runErr != nil {
+			break
+		}
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
 		var rep *runner.Report
-		rep, runErr = r.Run(ctx, s)
+		rep, runErr = r.RunPrepared(ctx, s, prepared[i])
 		gate := &report.Gate{}
 		if rep != nil {
 			if base != nil {
@@ -407,6 +418,98 @@ func whyStopped(err error, notRun []*suite.Suite) (message, detail string) {
 		message += "; suites not run: " + strings.Join(names, ", ")
 	}
 	return message, detail
+}
+
+// prepareAll prepares every suite, in order, preparing each model once for
+// each set of options. errs[i] is suite i's error, or nil. If ctx is
+// cancelled, it stops, and the suite it was preparing has ctx's error.
+//
+// What a provider reports when a model is prepared, such as its digest or
+// the engine's version, is then from before the earlier suites ran. It
+// could in theory change during a long run; that isn't detected.
+func prepareAll(ctx context.Context, r *runner.Runner, suites []*suite.Suite) (prepared []*runner.Prepared, errs []error) {
+	var cache runner.PrepareCache
+	prepared, errs = make([]*runner.Prepared, len(suites)), make([]error, len(suites))
+	for i, s := range suites {
+		prepared[i], errs[i] = r.Prepare(ctx, s, &cache)
+		if err := ctx.Err(); err != nil {
+			errs[i] = err
+			break
+		}
+	}
+	return prepared, errs
+}
+
+// joinPrepareErrors joins the errors from preparing the suites at paths,
+// each after the files of the suites it is about. A model that failed the
+// same way in several suites is one error, naming all their files. An
+// interruption is returned as it is.
+func joinPrepareErrors(errs []error, paths []string) error {
+	type problem struct {
+		message string
+		files   []string
+	}
+	var problems []*problem
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+		parts := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			parts = joined.Unwrap()
+		}
+		for _, part := range parts {
+			msg := part.Error()
+			if j := slices.IndexFunc(problems, func(p *problem) bool { return p.message == msg }); j >= 0 {
+				problems[j].files = append(problems[j].files, paths[i])
+				continue
+			}
+			problems = append(problems, &problem{message: msg, files: []string{paths[i]}})
+		}
+	}
+	out := make([]error, len(problems))
+	for i, p := range problems {
+		out[i] = fmt.Errorf("%s: %s", strings.Join(p.files, ", "), p.message)
+	}
+	return errors.Join(out...)
+}
+
+// notStarted records, for -o and --junit, a run in which no suite ran
+// because preparing them failed or was interrupted: a suite whose
+// preparation failed has its error, the one being prepared when the run
+// was interrupted is marked so, and every other suite is not run.
+func notStarted(suites []*suite.Suite, errs []error) (reports []*runner.Report, runs []report.SuiteRun) {
+	var notRun []*suite.Suite
+	for i, s := range suites {
+		entry := &runner.Report{Suite: s.Name, Results: []runner.Result{}}
+		switch err := errs[i]; {
+		case err == nil:
+			entry.NotRun = true
+			notRun = append(notRun, s)
+		case errors.Is(err, context.Canceled):
+			entry.Interrupted = true
+		default:
+			entry.Error = err.Error()
+		}
+		reports = append(reports, entry)
+	}
+	var lastErr error
+	for i, s := range suites {
+		if errs[i] == nil {
+			continue
+		}
+		run := report.SuiteRun{Suite: s.Name, Gate: &report.Gate{}}
+		run.Stopped, run.Detail = whyStopped(errs[i], nil)
+		runs = append(runs, run)
+		lastErr = errs[i]
+	}
+	// The last suite that didn't start names those that weren't run.
+	last := &runs[len(runs)-1]
+	last.Stopped, last.Detail = whyStopped(lastErr, notRun)
+	return reports, runs
 }
 
 // markStopped records, for -o, why the run stopped at suite s and which

@@ -3,6 +3,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -176,17 +177,36 @@ type job struct {
 	sample int
 }
 
-// Run executes every case against every model in s.
+// Run executes every case against every model in s: Prepare, then
+// RunPrepared.
 //
 // Model names, prompts and assertions are all checked, and every model is
 // prepared (e.g. confirmed to be downloaded), before any case runs, so a typo
 // or missing model fails in seconds instead of halfway through a long run.
 // If ctx is cancelled, Run returns the results finished so far along with ctx's error.
 func (r *Runner) Run(ctx context.Context, s *suite.Suite) (*Report, error) {
-	targets, cases, models, err := r.prepare(ctx, s)
+	p, err := r.Prepare(ctx, s, nil)
 	if err != nil {
 		return nil, err
 	}
+	return r.RunPrepared(ctx, s, p)
+}
+
+// Prepared is a suite whose prompts and assertions are built and whose
+// models are prepared, ready for RunPrepared.
+type Prepared struct {
+	targets []target
+	cases   []preparedCase
+	models  []ModelInfo
+}
+
+// RunPrepared executes every case of s, which Prepare has prepared as p.
+// If ctx is cancelled, it returns the results finished so far along with
+// ctx's error.
+func (r *Runner) RunPrepared(ctx context.Context, s *suite.Suite, p *Prepared) (*Report, error) {
+	targets, cases := p.targets, p.cases
+	// Copied, since the report fills in what each model's answers say.
+	models := slices.Clone(p.models)
 
 	rep := &Report{Suite: s.Name, Started: time.Now(), Models: models, Parallel: max(r.Parallel, 1)}
 	for i := range cases {
@@ -239,29 +259,94 @@ func (r *Runner) Check(s *suite.Suite) error {
 	return err
 }
 
-func (r *Runner) prepare(ctx context.Context, s *suite.Suite) ([]target, []preparedCase, []ModelInfo, error) {
+// ModelError is a model that couldn't be prepared.
+type ModelError struct {
+	Model string // as written in the suite
+	Err   error
+}
+
+func (e *ModelError) Error() string { return fmt.Sprintf("model %q: %v", e.Model, e.Err) }
+
+func (e *ModelError) Unwrap() error { return e.Err }
+
+// PrepareCache remembers what preparing each model with each set of options
+// gave, so that a model several suites use with the same options is
+// prepared once: one check, one download. A failure is remembered too. The
+// zero value is ready to use.
+type PrepareCache struct {
+	prepared map[prepareKey]prepareResult
+}
+
+type prepareKey struct {
+	model   string // as written in the suite, with its provider
+	options string // the suite's options, as JSON with sorted keys
+}
+
+type prepareResult struct {
+	info provider.ModelInfo
+	err  error
+}
+
+// Prepare builds s's prompts and assertions and prepares each of its
+// models: for example, it checks that a model is installed, downloading it
+// if the provider is set to. A model that can't be prepared is a
+// *ModelError in the error returned, one for each such model. cache may be
+// nil, so that every model is prepared.
+func (r *Runner) Prepare(ctx context.Context, s *suite.Suite, cache *PrepareCache) (*Prepared, error) {
 	targets, cases, err := r.compile(s)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
+	}
+	options, err := json.Marshal(s.Options) // sorts map keys
+	if err != nil {
+		return nil, err
 	}
 
 	// Only contact providers once the suite itself is known to be valid.
 	var errs []error
 	var models []ModelInfo
 	for _, t := range targets {
-		if p, ok := t.p.(provider.Preparer); ok {
-			info, err := p.Prepare(ctx, t.model, s.Options)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("model %q: %w", t.spec, err))
-				continue
-			}
-			models = append(models, ModelInfo{Model: t.spec, ModelInfo: info, Sampling: sampling(s.Options, info.Defaults)})
+		p, ok := t.p.(provider.Preparer)
+		if !ok {
+			continue
 		}
+		key := prepareKey{t.spec, string(options)}
+		res, ok := cache.lookup(key)
+		if !ok {
+			res.info, res.err = p.Prepare(ctx, t.model, s.Options)
+			// An interruption isn't the model's result, so it isn't kept.
+			if ctx.Err() == nil {
+				cache.store(key, res)
+			}
+		}
+		if res.err != nil {
+			errs = append(errs, &ModelError{Model: t.spec, Err: res.err})
+			continue
+		}
+		models = append(models, ModelInfo{Model: t.spec, ModelInfo: res.info, Sampling: sampling(s.Options, res.info.Defaults)})
 	}
 	if err := errors.Join(errs...); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	return targets, cases, models, nil
+	return &Prepared{targets: targets, cases: cases, models: models}, nil
+}
+
+func (c *PrepareCache) lookup(key prepareKey) (prepareResult, bool) {
+	if c == nil {
+		return prepareResult{}, false
+	}
+	res, ok := c.prepared[key]
+	return res, ok
+}
+
+func (c *PrepareCache) store(key prepareKey, res prepareResult) {
+	if c == nil {
+		return
+	}
+	if c.prepared == nil {
+		c.prepared = map[prepareKey]prepareResult{}
+	}
+	c.prepared[key] = res
 }
 
 // compile resolves s's models and builds its prompts and assertions.

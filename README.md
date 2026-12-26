@@ -139,7 +139,7 @@ More in [`examples/`](examples). `evalwright models` lists your installed models
 | `openai` | `openai:tiny-model` | Talks to an OpenAI-compatible server at `$EVALWRIGHT_OPENAI_BASE_URL`. See [OpenAI-compatible servers](#openai-compatible-servers). |
 | `mock` | `mock:echo` | Returns the prompt unchanged. For trying evalwright offline and for tests. |
 
-Before running anything, evalwright checks that every model is installed. `--pull` downloads missing ones instead of failing. Each model is then loaded once, with the suite's options, before its cases run, so load time isn't counted as the first case's latency. (Some options, like `num_ctx`, change how a model is loaded; warming up without them would make Ollama load the model again on the first case.)
+Before running anything, evalwright checks every model of every suite: that it is installed, and for an OpenAI-compatible server that it answers with the suite's options. So a model missing from the last suite stops the run before the first suite starts, rather than after it. `--pull` downloads missing ones instead of failing, all of them before anything runs. A model that several suites use with the same options is checked once. Each model is then loaded once, with the suite's options, before its cases run, so load time isn't counted as the first case's latency. (Some options, like `num_ctx`, change how a model is loaded; warming up without them would make Ollama load the model again on the first case.)
 
 #### OpenAI-compatible servers
 
@@ -243,7 +243,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 
 **Choosing `--parallel`:** match it to what your server actually runs in parallel (`OLLAMA_NUM_PARALLEL`). Extra requests wait in Ollama's queue, and that wait is measured as latency. In one test on a server handling one request at a time, the same cases averaged 0.67s with `-p 1` and 1.3s with `-p 2`. A server that does run requests together may batch them, and a batched answer isn't guaranteed to be the one the same seed gives alone, so evalwright warns when `--parallel` above 1 is used with a baseline. Use `-p 1` for runs you compare with a baseline.
 
-**The `-o` file** holds one entry per suite, in the order they ran. It is written once evalwright starts running suites, even if a suite then can't run, so a file from an earlier run isn't left in its place. If evalwright stops before running any suite (a suite file or the baseline doesn't load, an option is wrong, or a provider can't be set up), nothing is written and a file already at that path is left as it is. When the run stops early, the suite it stopped at has `"interrupted": true` after Ctrl-C, or `"error"` with the reason, and each suite after it has `"not_run": true` and no results. The file records results, not whether the run passed: the exit code decides that.
+**The `-o` file** holds one entry per suite, in the order they ran. It is written once evalwright starts checking the suites' models, even if a suite then can't run, so a file from an earlier run isn't left in its place. If evalwright stops before that (a suite file or the baseline doesn't load, an option is wrong, or a provider can't be set up), nothing is written and a file already at that path is left as it is. If a suite's models can't be checked, no suite runs: that suite has `"error"` with the reason, and every other suite has `"not_run": true`. When a run stops early, the suite it stopped at has `"interrupted": true` after Ctrl-C, or `"error"` with the reason, and each suite after it has `"not_run": true` and no results. The file records results, not whether the run passed: the exit code decides that.
 
 ### JUnit reports
 
@@ -259,7 +259,7 @@ A failing case that passes by these rules has the details in its output. What is
 
 A test case's time is the sum of its samples' latencies, so with `--parallel` the total is more than the run took. Requests that got no answer count as 0.
 
-The file is also written after Ctrl-C, and when a suite can't start, for example because its server is down; it then names the suites that didn't run. If evalwright stops before running anything, because of a wrong flag or an invalid suite, it writes no file, and one from an earlier run stays as it was.
+The file is also written after Ctrl-C, and when a suite can't start, for example because its server is down, in which case no suite runs; it then names the suites that didn't run. If evalwright stops before running anything, because of a wrong flag or an invalid suite, it writes no file, and one from an earlier run stays as it was.
 
 **Before you publish the file,** for example as a CI artifact: it holds excerpts of the model's answers, and error messages can include the server's URL. CI systems hide secrets in logs, not in uploaded files.
 
