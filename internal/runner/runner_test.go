@@ -782,3 +782,67 @@ cases:
 		t.Errorf("changes = %v, want only the system prompt", got)
 	}
 }
+
+// preparing counts the models it prepares, and fails the one named
+// "missing".
+type preparing struct {
+	provider.Mock
+	calls int
+}
+
+func (p *preparing) Prepare(_ context.Context, model string, _ map[string]any) (provider.ModelInfo, error) {
+	p.calls++
+	if model == "missing" {
+		return provider.ModelInfo{}, errors.New("not installed")
+	}
+	return provider.ModelInfo{Digest: "digest-of-" + model}, nil
+}
+
+// With a cache, a model is prepared once for each set of options, however
+// many suites use it, and a failure is remembered too. Without one, Run
+// prepares every time.
+func TestPrepareCache(t *testing.T) {
+	src := "name: %s\nmodels: [p:a]\n%sprompt: hi\ncases: [{assert: [{contains: hi}]}]\n"
+	one := mustParse(t, fmt.Sprintf(src, "one", "options: {temperature: 0.5, seed: 1}\n"))
+	same := mustParse(t, fmt.Sprintf(src, "same", "options: {seed: 1, temperature: 0.5}\n"))
+	other := mustParse(t, fmt.Sprintf(src, "other", "options: {temperature: 0.9}\n"))
+
+	p := &preparing{}
+	r := Runner{Providers: provider.Registry{"p": p}}
+	var cache PrepareCache
+	for _, s := range []*suite.Suite{one, same, other} {
+		prepared, err := r.Prepare(context.Background(), s, &cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep, err := r.RunPrepared(context.Background(), s, prepared); err != nil || rep.Models[0].Digest != "digest-of-a" {
+			t.Fatalf("report = %+v, %v", rep, err)
+		}
+	}
+	if p.calls != 2 {
+		t.Errorf("prepared %d times, want 2: once for the same options in two suites, once for the other", p.calls)
+	}
+
+	p.calls = 0
+	for _, name := range []string{"m1", "m2"} {
+		missing := mustParse(t, "name: "+name+"\nmodels: [p:missing]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+		_, err := r.Prepare(context.Background(), missing, &cache)
+		var modelErr *ModelError
+		if !errors.As(err, &modelErr) || modelErr.Model != "p:missing" || err.Error() != `model "p:missing": not installed` {
+			t.Errorf("%s: error = %v, want the model's error", name, err)
+		}
+	}
+	if p.calls != 1 {
+		t.Errorf("prepared the missing model %d times, want 1", p.calls)
+	}
+
+	p.calls = 0
+	for range 2 {
+		if _, err := r.Run(context.Background(), one); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.calls != 2 {
+		t.Errorf("Run prepared %d times, want every time", p.calls)
+	}
+}

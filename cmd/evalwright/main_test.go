@@ -277,8 +277,8 @@ func TestRunJUnitAgreesWithExitCode(t *testing.T) {
 	}
 }
 
-// When a suite can't start, the suites before it have passed: the file must
-// still be red, and name the suites that never ran.
+// When a suite can't start, because its model can't be prepared, no suite
+// runs: the file is red, and names the suites that never ran.
 func TestRunJUnitSuiteThatCannotStart(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
@@ -293,14 +293,14 @@ func TestRunJUnitSuiteThatCannotStart(t *testing.T) {
 		t.Fatalf("err = %v, want one that exits with 2", err)
 	}
 	got := readJUnit(t, junit)
-	if got.Errors != 1 || len(got.Suites) != 2 || got.Suites[1].Name != "second" ||
-		got.Suites[1].Cases[0].Error.Message != "the suite could not run; suites not run: third" {
+	if got.Errors != 1 || len(got.Suites) != 1 || got.Suites[0].Name != "second" ||
+		got.Suites[0].Cases[0].Error.Message != "the suite could not run; suites not run: first, third" {
 		t.Errorf("junit = %+v", got)
 	}
 }
 
-// When a suite can't start, the results file must say so and name the
-// suites that never ran, as the JUnit file does, even if no suite ran at all.
+// When a suite can't start, no suite runs, and the results file must say
+// so and name the suites that never ran, as the JUnit file does.
 func TestRunOutputSuiteThatCannotStart(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
@@ -315,7 +315,7 @@ func TestRunOutputSuiteThatCannotStart(t *testing.T) {
 		suites []string
 		want   string // suite: ran, error or not run
 	}{
-		{"a later suite", []string{first, second, third}, "first:ran second:error third:not run"},
+		{"a later suite", []string{first, second, third}, "first:not run second:error third:not run"},
 		{"the first suite", []string{second, third}, "second:error third:not run"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1212,5 +1212,83 @@ func TestRunInterruptedBeforeAnyAnswer(t *testing.T) {
 	stdout, _, err := executeContext(ctx, t, "run", "-q", writeSuite(t, "name: s\nmodels: [openai:m]\nprompt: hi\nmin_pass_rate: 0%\ncases: [{assert: [{contains: hi}]}]\n"))
 	if !errors.Is(err, context.Canceled) || strings.Contains(stdout, "no answers") {
 		t.Errorf("err = %v, want an interruption and no verdict\n%s", err, stdout)
+	}
+}
+
+// Every suite's models are prepared before any suite runs: a model missing
+// from the last suite stops the run before the first suite's cases.
+// Problems from several suites are reported together, and a model missing
+// from several suites is one error naming all their files.
+func TestRunPreparesEverySuiteFirst(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", down.URL+"/v1")
+	suite := func(name, model string) string {
+		return writeSuite(t, fmt.Sprintf("name: %s\nmodels: [%s]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n", name, model))
+	}
+	ok, m1, m2, m1Again := suite("ok", "mock:a"), suite("one", "openai:m1"), suite("two", "openai:m2"), suite("again", "openai:m1")
+
+	stdout, stderr, err := execute(t, "run", ok, m1, m2, m1Again)
+	if err == nil || errors.Is(err, errSuiteFailed) {
+		t.Fatalf("err = %v, want exit 2", err)
+	}
+	if strings.Contains(stderr, "▶") || strings.Contains(stdout, "Suite:") {
+		t.Errorf("a suite ran:\n%s%s", stderr, stdout)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		m1 + ", " + m1Again + `: model "openai:m1": cannot reach the server`,
+		m2 + `: model "openai:m2": cannot reach the server`,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error missing %q:\n%s", want, msg)
+		}
+	}
+	if n := strings.Count(msg, `model "openai:m1"`); n != 1 {
+		t.Errorf("openai:m1's error appears %d times, want once:\n%s", n, msg)
+	}
+}
+
+// Ctrl-C while a later suite's models are being prepared: no suite has
+// run, the one being prepared is interrupted, and the others weren't run,
+// in -o and in --junit.
+func TestRunInterruptedWhilePreparing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Model == "slow" {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("EVALWRIGHT_OPENAI_BASE_URL", srv.URL+"/v1")
+	first := writeSuite(t, "name: first\nmodels: [openai:ok]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	second := writeSuite(t, "name: second\nmodels: [openai:slow]\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	dir := t.TempDir()
+	results, junit := filepath.Join(dir, "results.json"), filepath.Join(dir, "junit.xml")
+
+	_, stderr, err := executeContext(ctx, t, "run", first, second, "-o", results, "--junit", junit)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want an interruption", err)
+	}
+	if strings.Contains(stderr, "▶") {
+		t.Errorf("a suite ran:\n%s", stderr)
+	}
+	var reps []runner.Report
+	if err := json.Unmarshal([]byte(readFile(t, results)), &reps); err != nil {
+		t.Fatal(err)
+	}
+	if len(reps) != 2 || !reps[0].NotRun || !reps[1].Interrupted || reps[1].Error != "" {
+		t.Errorf("results = %+v, want first not run and second interrupted", reps)
+	}
+	j := readJUnit(t, junit)
+	if j.Errors != 1 || len(j.Suites) != 1 || j.Suites[0].Name != "second" ||
+		j.Suites[0].Cases[0].Error.Message != "the run was interrupted; suites not run: first" {
+		t.Errorf("junit = %+v, want second interrupted, naming first as not run", j)
 	}
 }
