@@ -86,9 +86,12 @@ func (a contains) Check(_ context.Context, out Output) Result {
 // foldCase maps each rune of s to the smallest rune that is the same letter
 // when case is ignored (simple Unicode case folding), so "S", "s" and "ſ"
 // match, as do "Σ", "σ" and the final "ς", which strings.ToLower keeps
-// apart. Folding that changes the length, such as "ß" to "ss", isn't done.
+// apart. Each rune is lowered first, so what lowering matched still
+// matches, such as "İ" and "i", which simple folding doesn't join. Folding
+// that changes the length, such as "ß" to "ss", isn't done.
 func foldCase(s string) string {
 	return strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
 		lowest := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
 			lowest = min(lowest, f)

@@ -136,3 +136,74 @@ func TestWriteToDevice(t *testing.T) {
 		t.Errorf("%s is now %v, %v; want it still a device", os.DevNull, fi, err)
 	}
 }
+
+// A writable file in a folder that doesn't allow new files is still
+// replaced, written in place.
+func TestReplaceInReadOnlyFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder still allows new files on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can create files in a read-only folder")
+	}
+	dir := filepath.Join(t.TempDir(), "read-only")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "r.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if err := Write(path, writeString("new")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if got := read(t, path); got != "new" {
+		t.Errorf("file = %q, want the new content", got)
+	}
+}
+
+// A file that can't be written isn't replaced either: the write fails and
+// the file stays as it was.
+func TestReadOnlyFileIsNotReplaced(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only file can't be cleaned up after the test on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only file")
+	}
+	path := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(path, []byte("old"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(path, writeString("new")); err == nil {
+		t.Error("Write succeeded, want it refused")
+	}
+	if got := read(t, path); got != "old" {
+		t.Errorf("file = %q, want it untouched", got)
+	}
+}
+
+// When the temporary file can't take the file's place, as for a file
+// mounted on its own, the new content is copied in place.
+func TestRenameFailureCopiesInPlace(t *testing.T) {
+	rename = func(string, string) error { return errors.New("device or resource busy") }
+	t.Cleanup(func() { rename = os.Rename })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "r.json")
+	if err := os.WriteFile(path, []byte("old content, longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(path, writeString("new")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if got := read(t, path); got != "new" {
+		t.Errorf("file = %q, want the new content", got)
+	}
+	if got := entries(t, dir); len(got) != 1 {
+		t.Errorf("folder holds %v, want only the file", got)
+	}
+}

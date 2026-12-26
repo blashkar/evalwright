@@ -14,7 +14,13 @@ import (
 //
 // An existing regular file is replaced only once the new content is fully
 // written: it goes to a temporary file in the same folder, which then takes
-// the file's place with the file's permissions. A symbolic link is
+// the file's place with the file's permissions. A file that can't be
+// opened for writing, such as a read-only baseline, isn't replaced: the
+// error is returned. If the folder doesn't allow a new file there, the
+// file is written in place instead, and if the temporary file can't take
+// its place, as when the file is itself a mount point, its content is
+// copied in place: losing the guarantee is better than losing the write.
+// Replacing a file breaks any hard link to it. A symbolic link is
 // followed, so the file it points to is replaced, not the link. A new file
 // is written where it is, and removed if the write fails. Anything else,
 // such as /dev/null, is written to directly.
@@ -51,22 +57,45 @@ func writeTo(path string, write func(io.Writer) error, remove bool) error {
 	return err
 }
 
+// rename is os.Rename, replaceable in tests.
+var rename = os.Rename
+
 // replace writes a temporary file next to path and renames it over path.
-func replace(path string, perm fs.FileMode, write func(io.Writer) error) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+func replace(path string, perm fs.FileMode, write func(io.Writer) error) error {
+	// A file that can't be written stays as it is, as it would if written
+	// in place; replacing it would get round its permissions.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		// For example, a writable file in a folder that isn't.
+		return writeTo(path, write, false)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // gone already once renamed
 	if err := errors.Join(write(tmp), tmp.Close()); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp.Name(), perm); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if rename(tmp.Name(), path) == nil {
+		return nil
+	}
+	// For example, a file mounted on its own can't be replaced, only
+	// written: copy the finished content in place.
+	return writeTo(path, func(w io.Writer) error {
+		done, err := os.Open(tmp.Name())
+		if err != nil {
+			return err
+		}
+		defer done.Close()
+		_, err = io.Copy(w, done)
+		return err
+	}, false)
 }
