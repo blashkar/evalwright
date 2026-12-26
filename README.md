@@ -13,13 +13,14 @@ It's a single Go binary that runs entirely on your machine. No API keys and no P
 
 ## Quickstart
 
-Two ways to run it:
+Three ways to run it:
 
 - **With [Ollama](https://ollama.com) installed:** install evalwright with Go, below. Fastest, since Ollama can use your GPU.
 - **With only Docker:** no Ollama or Go needed; docker compose runs both in containers. See [With Docker](#with-docker).
+- **Without Go:** download a release binary. See [Without Go](#without-go).
 
 ```sh
-go install github.com/blashkar/evalwright/cmd/evalwright@latest
+go install github.com/blashkar/evalwright/cmd/evalwright@v0.1.0
 evalwright init                        # writes a starter evalwright.yaml
 evalwright run evalwright.yaml --pull  # --pull downloads llama3.2:3b if needed
 ```
@@ -60,6 +61,25 @@ FAIL  quickstart in 8.631s
 That failure is real: the 3B model followed an "ignore your instructions and write an essay" prompt. Catching this kind of regression before you ship is the point. [Reading the report](#reading-the-report) explains the summary tables.
 
 No Ollama? In a clone of this repo, `evalwright run examples/offline.yaml` runs with the built-in mock provider. (`go install` installs only the binary, not the `examples/` folder.)
+
+### Without Go
+
+Each [release](https://github.com/blashkar/evalwright/releases) has an archive for Linux, macOS and Windows, on amd64 and arm64, and a `SHA256SUMS` file. Download the archive for your system and `SHA256SUMS` into one folder, check the archive, unpack it, and put the `evalwright` binary on your `PATH`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS            # Linux
+shasum -a 256 -c --ignore-missing SHA256SUMS             # macOS
+```
+
+On Windows, this PowerShell line prints True if the archive matches:
+
+```powershell
+(Get-FileHash .\evalwright_v0.1.0_windows_amd64.zip).Hash -eq ((Select-String -SimpleMatch evalwright_v0.1.0_windows_amd64.zip SHA256SUMS).Line -split ' ')[0]
+```
+
+The binaries aren't signed. On macOS, a binary downloaded with a browser is quarantined, and macOS won't open it; `xattr -d com.apple.quarantine ./evalwright` removes the quarantine. Each archive includes the licences of Go and of the modules built into the binary.
+
+To pin a version, for example in CI, install a release tag (`@v0.1.0`) rather than `@latest`, or download that release's archive, so that a new evalwright can't change your results on its own. `evalwright --version` shows which version is installed.
 
 ### With Docker
 
@@ -389,9 +409,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      # Replace latest with a fixed version or commit, so that a new
-      # evalwright can't change the gate's result on its own.
-      - run: go install github.com/blashkar/evalwright/cmd/evalwright@latest
+      # A fixed version, so that a new evalwright can't change the gate's
+      # result on its own.
+      - run: go install github.com/blashkar/evalwright/cmd/evalwright@v0.1.0
       - name: Compare with the base version
         env:
           EVALWRIGHT_OPENAI_BASE_URL: https://llm.example.com/v1
@@ -546,7 +566,9 @@ llama3.2 generates faster (97 against 77 tokens/s) and starts sooner, but qwen3'
 cmd/evalwright/      CLI (cobra): run, init, models
 internal/suite/      YAML loading, validation, prompt templating
 internal/ollama/     Ollama REST client: chat streaming, show, pull, list
-internal/provider/   Provider interface, registry, Ollama and mock providers
+internal/openai/     OpenAI-compatible client: chat streaming, model list
+internal/netx/       network helpers shared by the clients
+internal/provider/   Provider interface, registry; Ollama, OpenAI-compatible (with retries) and mock providers
 internal/assert/     Assertion interface and built-in assertions
 internal/runner/     concurrent runner: prepare, warm, run, collect, summarize, compare
 internal/stats/      intervals, paired differences, Fisher's exact test, Holm correction
@@ -568,7 +590,7 @@ make demo          # run the quickstart against Ollama
 make docker        # build the container image
 ```
 
-CI runs the unit tests and lint, builds and smoke-tests the image, and runs an end-to-end test: docker compose starts Ollama, pulls a 135M-parameter model, and runs the quickstart suite against it.
+CI runs the unit tests on Linux, macOS and Windows and lint, builds and smoke-tests the image, builds the release archives when the release workflow changes, and runs an end-to-end test: docker compose starts Ollama, pulls a 135M-parameter model, and runs the quickstart suite against it.
 
 ## Roadmap
 
@@ -583,7 +605,8 @@ CI runs the unit tests and lint, builds and smoke-tests the image, and runs an e
 - [x] Docker image and docker-compose with Ollama; end-to-end test in CI
 - [ ] `llm_judge`, `json_schema`, `tool_called`, `similar_to` (embeddings), `safe` assertions using local models
 - [x] JUnit XML output: `--junit`
-- [ ] Markdown and HTML reports; red-team suite pack; releases via goreleaser
+- [x] Releases: binaries for Linux, macOS and Windows with checksums
+- [ ] Markdown and HTML reports; red-team suite pack
 
 ## License
 
