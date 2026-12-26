@@ -81,10 +81,18 @@ jobs:
           smoke="$RUNNER_TEMP/smoke"
           mkdir "$smoke"
           for archive in "$RUNNER_TEMP"/release/dist/*.tar.gz "$RUNNER_TEMP"/release/dist/*.zip; do
+            [ -e "$archive" ] || continue # a pattern that matched nothing
             case "$archive" in
               *.zip) unzip -q "$archive" -d "$smoke" ;;
               *) tar -xzf "$archive" -C "$smoke" ;;
             esac
+          done
+          # Every archive has the licences of the modules its binary links.
+          for folder in "$smoke"/*/; do
+            if [ ! -f "$folder/THIRD_PARTY_LICENSES/github.com/spf13/cobra/LICENSE.txt" ]; then
+              echo "::error::$(basename "$folder") has no licences for the modules it links"
+              exit 1
+            fi
           done
           # Every binary was built from the commit as it is, which its build
           # information records; a modified checkout would make it say so.

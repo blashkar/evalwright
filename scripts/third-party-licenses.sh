@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: scripts/third-party-licenses.sh DEST
+# Usage, from the repository root: scripts/third-party-licenses.sh DEST
 #
 # Copies into DEST the licences that must ship with an evalwright binary:
 # Go's, since the binary includes its runtime and standard library, and
@@ -14,9 +14,18 @@ mkdir -p "$dest/go"
 cp "$goroot/LICENSE" "$dest/go/"
 if [ -f "$goroot/PATENTS" ]; then cp "$goroot/PATENTS" "$dest/go/"; fi
 
+listed=$(mktemp)
 modules=$(mktemp)
-trap 'rm -f "$modules"' EXIT
-go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/evalwright | sort -u >"$modules"
+trap 'rm -f "$listed" "$modules"' EXIT
+# Written to a file before sorting, since sh has no pipefail: in a pipe, a
+# failing go list would go unnoticed and the licences would be left out.
+go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/evalwright >"$listed"
+sort -u "$listed" | sed '/^$/d' >"$modules"
+# The command always links some modules, so none means the list is wrong.
+if [ ! -s "$modules" ]; then
+	echo "go list found no modules that the binary links" >&2
+	exit 1
+fi
 
 while read -r module dir; do
 	[ -n "$module" ] || continue
