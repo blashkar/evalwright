@@ -7,9 +7,9 @@
 
 Change a prompt, swap `llama3.1:8b` for `qwen3:30b`, or try a smaller quantization, and evalwright tells you whether quality got worse before you ship. Test cases live in YAML. evalwright runs them against your models, checks every output with assertions, and exits non-zero when something fails, so it works as a gate in CI or a git hook.
 
-It's a single Go binary that runs entirely on your machine. No API keys and no Python environment.
+It's a single Go binary, with no Python environment to set up. With local models, everything stays on your machine and no API key is needed; it can also test models on OpenAI-compatible servers.
 
-> **Status:** early development. Ollama support, concurrent runs, deterministic assertions, model comparison and baseline regression gating work today. LLM-graded assertions and more report formats are next (see [Roadmap](#roadmap)).
+> **Status:** early development (v0.1.0). Ollama and OpenAI-compatible servers, concurrent runs, deterministic assertions, model comparison, baseline regression gating, and JSON and JUnit output work today. LLM-graded assertions and more report formats are next (see [Roadmap](#roadmap)).
 
 ## Quickstart
 
@@ -210,7 +210,7 @@ It can't see everything: a different GPU of the same kind, the server's own sett
 | Assertion | Value | Passes when |
 |---|---|---|
 | `equals` | string | output equals the value, ignoring surrounding whitespace (`equals: ""` requires an empty answer; `equals:` with no value is an error) |
-| `contains` / `icontains` | string | output contains the value (`icontains` ignores case) |
+| `contains` / `icontains` | string | output contains the value (`icontains` ignores case, by simple Unicode case folding: "Σ" matches "ς", but "ß" doesn't match "ss") |
 | `not_contains` | string | output does not contain the value |
 | `regex` | RE2 pattern, not empty | output matches the pattern anywhere, even with an empty match: `^\s*$` passes on an empty answer |
 | `not_regex` | RE2 pattern, not empty | output does not match the pattern anywhere: `^$` fails on an empty answer (a failure quotes the text that matched, or gives its offset if it is empty) |

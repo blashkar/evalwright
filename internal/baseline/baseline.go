@@ -15,12 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/blashkar/evalwright/internal/runner"
+	"github.com/blashkar/evalwright/internal/safefile"
 )
 
 // formatVersion changes when the file format does, so an old evalwright
@@ -150,13 +152,17 @@ func shortJoin(items []string, sep string) string {
 	return fmt.Sprintf("%s%s+%d more", strings.Join(items[:maxListed], sep), sep, len(items)-maxListed)
 }
 
-// Save writes f to path as indented JSON.
+// Save writes f to path as indented JSON. A write that fails part-way
+// leaves an earlier baseline at path as it was, not cut off.
 func (f *File) Save(path string) error {
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
+	return safefile.Write(path, func(w io.Writer) error {
+		_, err := w.Write(append(b, '\n'))
+		return err
+	})
 }
 
 // Load reads a baseline saved with Save.

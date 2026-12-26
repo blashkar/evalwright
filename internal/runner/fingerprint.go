@@ -58,7 +58,11 @@ func fingerprint(s *suite.Suite, c *preparedCase) Fingerprint {
 		System:  hash(s.System),
 		Prompt:  hash(c.prompt),
 		Options: hash(string(options)),
-		Checks:  hash(strings.Join(checks, "\n")),
+		// Joined with a newline, so in theory two check lists whose checks
+		// contain newlines could hash the same. It stays as it is: any
+		// change to what is hashed would change every saved baseline's
+		// fingerprints, and every case would then look changed.
+		Checks: hash(strings.Join(checks, "\n")),
 	}
 }
 

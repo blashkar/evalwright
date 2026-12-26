@@ -846,3 +846,14 @@ func TestPrepareCache(t *testing.T) {
 		t.Errorf("Run prepared %d times, want every time", p.calls)
 	}
 }
+
+// Options that JSON can't hold, such as NaN, don't stop a suite whose
+// provider can take them, here the mock.
+func TestOptionsJSONCantHold(t *testing.T) {
+	s := mustParse(t, "name: s\nmodels: [p:a]\noptions: {top_p: .nan}\nprompt: hi\ncases: [{assert: [{contains: hi}]}]\n")
+	r := Runner{Providers: provider.Registry{"p": &preparing{}}}
+	rep, err := r.Run(context.Background(), s)
+	if err != nil || len(rep.Results) != 1 || !rep.Results[0].Pass {
+		t.Errorf("Run = %+v, %v; want the case run", rep, err)
+	}
+}
