@@ -50,65 +50,62 @@ jobs:
             version="dev-$(git rev-parse --short HEAD)"
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          mkdir dist
+          # Outside the checkout, so the files built here don't make the
+          # later builds record the checkout as modified.
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out/dist"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os="${target%/*}" arch="${target#*/}"
             name="evalwright_${version}_${os}_${arch}"
             bin=evalwright
             [ "$os" = windows ] && bin=evalwright.exe
-            mkdir "$name"
+            mkdir "$out/$name"
             # The same flags as the Dockerfile: a static binary, with no
             # paths from the build machine in it.
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-              go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$name/$bin" ./cmd/evalwright
-            cp LICENSE README.md "$name/"
-            # The binary includes Go's runtime and the modules it links,
-            # so their licences ship with it: Go's, and those of every
-            # module this platform's build links, which differ by platform.
-            licences="$name/THIRD_PARTY_LICENSES"
-            mkdir -p "$licences/go"
-            cp "$(go env GOROOT)/LICENSE" "$licences/go/"
-            if [ -f "$(go env GOROOT)/PATENTS" ]; then cp "$(go env GOROOT)/PATENTS" "$licences/go/"; fi
-            modules=$(GOOS="$os" GOARCH="$arch" go list -deps \
-              -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/evalwright | sort -u)
-            while read -r module dir; do
-              [ -n "$module" ] || continue
-              licensed=
-              mkdir -p "$licences/$module"
-              for file in "$dir"/*; do
-                case "$(basename "$file")" in
-                  [Ll][Ii][Cc][Ee][Nn][CcSs][Ee]* | COPYING*) cp "$file" "$licences/$module/"; licensed=1 ;;
-                  NOTICE* | PATENTS*) cp "$file" "$licences/$module/" ;;
-                esac
-              done
-              if [ -z "$licensed" ]; then
-                echo "::error::$module has no licence file to ship with the binary"
-                exit 1
-              fi
-            done <<< "$modules"
+              go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out/$name/$bin" ./cmd/evalwright
+            cp LICENSE README.md "$out/$name/"
+            GOOS="$os" GOARCH="$arch" sh scripts/third-party-licenses.sh "$out/$name/THIRD_PARTY_LICENSES"
             if [ "$os" = windows ]; then
-              zip -qrX "dist/$name.zip" "$name"
+              (cd "$out" && zip -qrX "dist/$name.zip" "$name")
             else
               # Owned by root in the archive, not by the build machine's user.
-              tar --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+              tar -C "$out" --owner=0 --group=0 --numeric-owner -czf "$out/dist/$name.tar.gz" "$name"
             fi
           done
-          (cd dist && sha256sum -- * > SHA256SUMS)
-          cat dist/SHA256SUMS
-      - name: Smoke test (linux/amd64, mock provider)
+          (cd "$out/dist" && sha256sum -- * > SHA256SUMS)
+          cat "$out/dist/SHA256SUMS"
+      - name: Smoke test
         run: |
           set -eu
-          tar -xzf dist/evalwright_*_linux_amd64.tar.gz
-          got=$(./evalwright_*_linux_amd64/evalwright --version)
+          smoke="$RUNNER_TEMP/smoke"
+          mkdir "$smoke"
+          for archive in "$RUNNER_TEMP"/release/dist/*.tar.gz "$RUNNER_TEMP"/release/dist/*.zip; do
+            case "$archive" in
+              *.zip) unzip -q "$archive" -d "$smoke" ;;
+              *) tar -xzf "$archive" -C "$smoke" ;;
+            esac
+          done
+          # Every binary was built from the commit as it is, which its build
+          # information records; a modified checkout would make it say so.
+          for bin in "$smoke"/*/evalwright "$smoke"/*/evalwright.exe; do
+            if ! go version -m "$bin" | grep -q 'vcs.modified=false'; then
+              echo "::error::$(basename "$(dirname "$bin")") wasn't built from an unmodified checkout"
+              go version -m "$bin" | grep vcs || true
+              exit 1
+            fi
+          done
+          linux="$(echo "$smoke"/evalwright_*_linux_amd64)/evalwright"
+          got=$("$linux" --version)
           if [ "$got" != "evalwright version $VERSION" ]; then
             echo "::error::--version printed \"$got\", want version $VERSION"
             exit 1
           fi
-          ./evalwright_*_linux_amd64/evalwright run examples/offline.yaml
+          "$linux" run examples/offline.yaml
       - uses: actions/upload-artifact@v7
         with:
           name: dist
-          path: dist/
+          path: ${{ runner.temp }}/release/dist/
           if-no-files-found: error
 
   release:
