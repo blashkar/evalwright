@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -70,7 +71,7 @@ func (a contains) Name() string {
 func (a contains) Check(_ context.Context, out Output) Result {
 	text, substr := out.Text, a.substr
 	if a.ignoreCase {
-		text, substr = strings.ToLower(text), strings.ToLower(substr)
+		text, substr = foldCase(text), foldCase(substr)
 	}
 	found := strings.Contains(text, substr)
 	switch {
@@ -80,6 +81,23 @@ func (a contains) Check(_ context.Context, out Output) Result {
 		return fail("output does not contain %q", a.substr)
 	}
 	return pass()
+}
+
+// foldCase maps each rune of s to the smallest rune that is the same letter
+// when case is ignored (simple Unicode case folding), so "S", "s" and "ſ"
+// match, as do "Σ", "σ" and the final "ς", which strings.ToLower keeps
+// apart. Each rune is lowered first, so what lowering matched still
+// matches, such as "İ" and "i", which simple folding doesn't join. Folding
+// that changes the length, such as "ß" to "ss", isn't done.
+func foldCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
+		lowest := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			lowest = min(lowest, f)
+		}
+		return lowest
+	}, s)
 }
 
 // regex covers regex and not_regex.

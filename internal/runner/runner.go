@@ -299,7 +299,9 @@ func (r *Runner) Prepare(ctx context.Context, s *suite.Suite, cache *PrepareCach
 	}
 	options, err := json.Marshal(s.Options) // sorts map keys
 	if err != nil {
-		return nil, err
+		// A value JSON can't hold, such as NaN, is keyed as Go prints it,
+		// as fingerprint does; the provider decides whether it can send it.
+		options = fmt.Appendf(nil, "%v", s.Options)
 	}
 
 	// Only contact providers once the suite itself is known to be valid.

@@ -19,6 +19,7 @@ import (
 	"github.com/blashkar/evalwright/internal/provider"
 	"github.com/blashkar/evalwright/internal/report"
 	"github.com/blashkar/evalwright/internal/runner"
+	"github.com/blashkar/evalwright/internal/safefile"
 	"github.com/blashkar/evalwright/internal/suite"
 )
 
@@ -536,13 +537,9 @@ func markStopped(reports []*runner.Report, rep *runner.Report, s *suite.Suite, e
 	return reports
 }
 
-// writeFile creates the file at path and fills it with write.
-func writeFile(path string, write func(io.Writer) error) (err error) {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	// Close can report a failed write (e.g. disk full), so don't drop its error.
-	defer func() { err = errors.Join(err, f.Close()) }()
-	return write(f)
+// writeFile creates or replaces the file at path with what write writes. A
+// write that fails part-way leaves no cut-off file, and an earlier file at
+// path as it was.
+func writeFile(path string, write func(io.Writer) error) error {
+	return safefile.Write(path, write)
 }

@@ -34,6 +34,12 @@ func TestAssertions(t *testing.T) {
 		{"contains", "Settings", Output{Text: "Open Settings > Account"}, true},
 		{"contains", "Settings", Output{Text: "open settings"}, false},
 		{"icontains", "Settings", Output{Text: "open settings"}, true},
+		// Letters whose cases strings.ToLower doesn't bring together.
+		{"icontains", "ΣΟΦΟΣ", Output{Text: "σοφος"}, true}, // final sigma
+		{"icontains", "SIGN", Output{Text: "ſign"}, true},   // long s
+		{"icontains", "kelvin", Output{Text: "\u212Aelvin"}, true},
+		{"icontains", "ß", Output{Text: "SS"}, false},             // folding that changes length isn't done
+		{"icontains", "istanbul", Output{Text: "İSTANBUL"}, true}, // as lowering matched it
 		{"not_contains", "API_KEY", Output{Text: "no secrets here"}, true},
 		{"not_contains", "API_KEY", Output{Text: "API_KEY=abc"}, false},
 		{"regex", `^\d{3}$`, Output{Text: "123"}, true},
