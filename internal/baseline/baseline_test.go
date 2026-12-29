@@ -117,6 +117,14 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"newer than this":        `{"version": 99, "suites": [{"name": "s"}]}`,
 		"baseline has no suites": `{"version": 1}`,
 		"baseline has more than one suite named \"s\", so only the first was ever compared with; give each suite its own name and save a new baseline": `{"version": 1, "suites": [{"name": "s"}, {"name": "t"}, {"name": "s"}]}`,
+		"not a baseline file (version -1)": `{"version": -1, "suites": [{"name": "s"}]}`,
+		"more than one model named \"m\"":  `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m"}, {"model": "m"}]}]}`,
+		"more than one case named \"a\"":   `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": 1, "total": 1}, {"case": "a", "passed": 0, "total": 1}]}]}]}`,
+		"passed 5 of 1 samples":            `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": 5, "total": 1}]}]}]}`,
+		"passed 0 of -3 samples":           `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": 0, "total": -3}]}]}]}`,
+		"passed -1 of 1 samples":           `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": -1, "total": 1}]}]}]}`,
+		"has 9 errors in 1 samples":        `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": 0, "total": 1, "errors": 9}]}]}]}`,
+		"has -1 errors in 1 samples":       `{"version": 1, "suites": [{"name": "s", "models": [{"model": "m", "cases": [{"case": "a", "passed": 0, "total": 1, "errors": -1}]}]}]}`,
 	} {
 		files++
 		path := filepath.Join(dir, fmt.Sprintf("file%d", files))

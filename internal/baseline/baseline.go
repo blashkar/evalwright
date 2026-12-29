@@ -178,11 +178,37 @@ func Load(path string) (*File, error) {
 	switch {
 	case f.Version == 0:
 		return nil, fmt.Errorf("%s: not a baseline file (no version)", path)
+	case f.Version < 0:
+		return nil, fmt.Errorf("%s: not a baseline file (version %d)", path, f.Version)
 	case f.Version > formatVersion:
 		return nil, fmt.Errorf("%s: baseline format %d is newer than this evalwright supports (%d); upgrade evalwright", path, f.Version, formatVersion)
 	}
 	if len(f.Suites) == 0 {
 		return nil, errors.New(path + ": baseline has no suites")
+	}
+	// A baseline is a file users commit and may edit or merge by hand, so
+	// check the counts and names a comparison relies on. Counts outside
+	// their range would give pass rates above 100% or below 0% and skew
+	// every statistic built on them, and models and cases are looked up
+	// by name, so a repeated name would silently shadow the later entry,
+	// as with the repeated suite names rejected below.
+	for _, s := range f.Suites {
+		for i, m := range s.Models {
+			if slices.ContainsFunc(s.Models[i+1:], func(o Model) bool { return o.Model == m.Model }) {
+				return nil, fmt.Errorf("%s: baseline suite %q has more than one model named %q, so only the first was ever compared with; save a new baseline", path, s.Name, m.Model)
+			}
+			for j, c := range m.Cases {
+				if slices.ContainsFunc(m.Cases[j+1:], func(o Case) bool { return o.Case == c.Case }) {
+					return nil, fmt.Errorf("%s: baseline suite %q, model %q has more than one case named %q, so only the first was ever compared with; save a new baseline", path, s.Name, m.Model, c.Case)
+				}
+				if c.Total < 0 || c.Passed < 0 || c.Passed > c.Total {
+					return nil, fmt.Errorf("%s: baseline suite %q, model %q, case %q passed %d of %d samples, which can't be; save a new baseline", path, s.Name, m.Model, c.Case, c.Passed, c.Total)
+				}
+				if c.Errors != nil && (*c.Errors < 0 || *c.Errors > c.Total) {
+					return nil, fmt.Errorf("%s: baseline suite %q, model %q, case %q has %d errors in %d samples, which can't be; save a new baseline", path, s.Name, m.Model, c.Case, *c.Errors, c.Total)
+				}
+			}
+		}
 	}
 	// A model that got no answers when the baseline was saved has nothing
 	// to compare with, and judging it as new instead would leave it
