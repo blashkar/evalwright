@@ -16,7 +16,7 @@
 
 services:
   ollama:
-    image: ollama/ollama:0.40.25
+    image: ollama/ollama:0.40.26
     volumes:
       - ollama-models:/root/.ollama
     healthcheck:
